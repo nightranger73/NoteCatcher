@@ -1,0 +1,325 @@
+import {
+  buildAssetFilename,
+  computeSha256Hex,
+  type VaultTreeState,
+} from '@notecatcher/core';
+import { decodeDataUri, rewriteMarkdownImageUrls } from '@notecatcher/clipper-core';
+import { bytesToBase64 } from '@notecatcher/crypto';
+import {
+  EncryptedDriveSyncEngine,
+  GoogleDriveApiTransport,
+  buildGoogleAuthUrl,
+  exchangeCodeForTokens,
+  generateOAuthState,
+  generatePkcePair,
+  refreshAccessToken,
+  type OAuthTokens,
+} from '@notecatcher/sync-gdrive';
+
+export interface ExtensionSettings {
+  locale: 'en' | 'it' | 'fr' | 'de' | 'es' | 'pt' | 'zh' | 'ko';
+  bridgePort: number;
+  bridgeToken: string;
+  deliveryMode: 'auto' | 'local' | 'gdrive';
+  googleClientId: string;
+  masterPassword: string;
+}
+
+const DEFAULT_SETTINGS: ExtensionSettings = {
+  locale: 'en',
+  bridgePort: 41923,
+  bridgeToken: '',
+  deliveryMode: 'auto',
+  googleClientId: '',
+  masterPassword: '',
+};
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+async function getSettings(): Promise<ExtensionSettings> {
+  const res = await browser.storage.local.get('settings');
+  return { ...DEFAULT_SETTINGS, ...(res.settings as Partial<ExtensionSettings> | undefined) };
+}
+
+async function getStoredTokens(): Promise<OAuthTokens | null> {
+  const res = await browser.storage.local.get('gdriveTokens');
+  return (res.gdriveTokens as OAuthTokens | undefined) ?? null;
+}
+
+async function getValidAccessToken(settings: ExtensionSettings): Promise<string> {
+  const tokens = await getStoredTokens();
+  if (!tokens) throw new Error('Not connected to Google Drive');
+  if (Date.now() < tokens.expiresAt) return tokens.accessToken;
+  if (!tokens.refreshToken) throw new Error('Google session expired: please sign in again in settings');
+  const refreshed = await refreshAccessToken({
+    clientId: settings.googleClientId,
+    refreshToken: tokens.refreshToken,
+  });
+  await browser.storage.local.set({ gdriveTokens: refreshed });
+  return refreshed.accessToken;
+}
+
+async function isDesktopBridgeAlive(port: number): Promise<boolean> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 900);
+    const res = await fetch(`http://127.0.0.1:${port}/health`, { signal: controller.signal });
+    clearTimeout(timer);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchImageAssets(imageUrls: string[]): Promise<{
+  urlMap: Record<string, string>;
+  assets: { filename: string; mimeType: string; bytes: Uint8Array; hash: string }[];
+}> {
+  const urlMap: Record<string, string> = {};
+  const assetsByFilename = new Map<
+    string,
+    { filename: string; mimeType: string; bytes: Uint8Array; hash: string }
+  >();
+
+  for (const url of imageUrls) {
+    try {
+      let bytes: Uint8Array;
+      let mimeType: string;
+
+      if (url.startsWith('data:')) {
+        const decoded = decodeDataUri(url);
+        if (!decoded) continue;
+        bytes = decoded.bytes;
+        mimeType = decoded.mimeType;
+      } else {
+        const res = await fetch(url, { credentials: 'include' });
+        if (!res.ok) continue;
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength === 0 || buf.byteLength > MAX_IMAGE_BYTES) continue;
+        bytes = new Uint8Array(buf);
+        mimeType = res.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png';
+      }
+
+      const hash = await computeSha256Hex(bytes);
+      const filename = buildAssetFilename(hash, mimeType);
+      urlMap[url] = filename;
+      if (!assetsByFilename.has(filename)) {
+        assetsByFilename.set(filename, { filename, mimeType, bytes, hash });
+      }
+    } catch {
+      // Skip unreachable images gracefully without failing the clip
+    }
+  }
+
+  return { urlMap, assets: Array.from(assetsByFilename.values()) };
+}
+
+async function listFoldersFromSources(
+  settings: ExtensionSettings,
+): Promise<{ id: string; label: string }[]> {
+  let tree: VaultTreeState | null = null;
+
+  if (settings.bridgeToken && (await isDesktopBridgeAlive(settings.bridgePort))) {
+    const res = await fetch(`http://127.0.0.1:${settings.bridgePort}/tree`, {
+      headers: { Authorization: `Bearer ${settings.bridgeToken}` },
+    });
+    if (res.ok) {
+      tree = (await res.json()) as VaultTreeState;
+    }
+  }
+
+  if (!tree && settings.googleClientId && settings.masterPassword) {
+    try {
+      const transport = new GoogleDriveApiTransport(() => getValidAccessToken(settings));
+      const engine = new EncryptedDriveSyncEngine(transport);
+      const { folderId, session } = await engine.initOrUnlockRemoteVault(settings.masterPassword);
+      const fetched = await engine.fetchRemoteTree(session, folderId);
+      tree = fetched.tree;
+    } catch {
+      // Ignore if Drive not yet connected
+    }
+  }
+
+  if (!tree) return [];
+
+  const folders = Object.values(tree.nodes).filter((n) => n.type === 'folder' && !n.deletedAt);
+  const byId = new Map(folders.map((f) => [f.id, f]));
+
+  return folders
+    .map((f) => {
+      const parts: string[] = [f.type === 'folder' ? f.name : ''];
+      let cur = f.parentId;
+      while (cur) {
+        const parent = byId.get(cur);
+        if (!parent || parent.type !== 'folder') break;
+        parts.unshift(parent.name);
+        cur = parent.parentId;
+      }
+      return { id: f.id, label: parts.join(' / ') };
+    })
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+export default defineBackground(() => {
+  browser.runtime.onMessage.addListener((rawMessage: unknown) => {
+    if (!rawMessage || typeof rawMessage !== 'object') return;
+    const message = rawMessage as { type?: string; payload?: unknown };
+
+    if (message.type === 'GET_FOLDERS') {
+      return (async () => {
+        try {
+          const settings = await getSettings();
+          const folders = await listFoldersFromSources(settings);
+          const desktopAlive = await isDesktopBridgeAlive(settings.bridgePort);
+          const tokens = await getStoredTokens();
+          return {
+            ok: true,
+            folders,
+            desktopAlive,
+            gdriveConnected: Boolean(tokens?.accessToken),
+            redirectUri: browser.identity.getRedirectURL(),
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to load folders',
+          };
+        }
+      })();
+    }
+
+    if (message.type === 'GDRIVE_SIGN_IN') {
+      return (async () => {
+        try {
+          const settings = await getSettings();
+          if (!settings.googleClientId) {
+            throw new Error('Please enter your Google OAuth Client ID before signing in');
+          }
+          const redirectUri = browser.identity.getRedirectURL();
+          const pkce = await generatePkcePair();
+          const expectedState = generateOAuthState();
+          const authUrl = buildGoogleAuthUrl({
+            clientId: settings.googleClientId,
+            redirectUri,
+            codeChallenge: pkce.codeChallenge,
+            state: expectedState,
+          });
+
+          const callbackUrlStr = await browser.identity.launchWebAuthFlow({
+            url: authUrl,
+            interactive: true,
+          });
+          if (!callbackUrlStr) throw new Error('Authentication cancelled');
+
+          const callbackUrl = new URL(callbackUrlStr);
+          const code = callbackUrl.searchParams.get('code');
+          const state = callbackUrl.searchParams.get('state');
+          if (!code || state !== expectedState) {
+            throw new Error('Invalid Google OAuth response');
+          }
+
+          const tokens = await exchangeCodeForTokens({
+            clientId: settings.googleClientId,
+            code,
+            codeVerifier: pkce.codeVerifier,
+            redirectUri,
+          });
+          await browser.storage.local.set({ gdriveTokens: tokens });
+          return { ok: true };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Google authentication failed',
+          };
+        }
+      })();
+    }
+
+    if (message.type === 'SAVE_CLIP') {
+      return (async () => {
+        try {
+          const settings = await getSettings();
+          const payload = message.payload as {
+            title: string;
+            markdown: string;
+            imageUrls: string[];
+            sourceUrl: string;
+            parentId: string | null;
+            tags: string[];
+          };
+
+          const { urlMap, assets } = await fetchImageAssets(payload.imageUrls ?? []);
+          const finalMarkdown = rewriteMarkdownImageUrls(payload.markdown, urlMap);
+
+          const tryLocal = settings.deliveryMode === 'local' || settings.deliveryMode === 'auto';
+          const tryDrive = settings.deliveryMode === 'gdrive' || settings.deliveryMode === 'auto';
+
+          if (tryLocal && settings.bridgeToken && (await isDesktopBridgeAlive(settings.bridgePort))) {
+            const res = await fetch(`http://127.0.0.1:${settings.bridgePort}/clip`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${settings.bridgeToken}`,
+              },
+              body: JSON.stringify({
+                title: payload.title,
+                markdown: finalMarkdown,
+                parentId: payload.parentId,
+                sourceUrl: payload.sourceUrl,
+                tags: payload.tags,
+                assets: assets.map((a) => ({
+                  filename: a.filename,
+                  mimeType: a.mimeType,
+                  base64: bytesToBase64(a.bytes),
+                })),
+              }),
+            });
+            if (!res.ok) {
+              throw new Error(`Desktop bridge error (${res.status}): check your pairing token`);
+            }
+            return {
+              ok: true,
+              target: 'desktop',
+              imageCount: assets.length,
+            };
+          }
+
+          if (tryDrive) {
+            if (!settings.googleClientId || !settings.masterPassword) {
+              throw new Error(
+                'Desktop app is unreachable and Google Drive E2EE is not configured in settings.',
+              );
+            }
+            const transport = new GoogleDriveApiTransport(() => getValidAccessToken(settings));
+            const engine = new EncryptedDriveSyncEngine(transport);
+            const { folderId, session } = await engine.initOrUnlockRemoteVault(
+              settings.masterPassword,
+            );
+            await engine.uploadEncryptedClip({
+              session,
+              folderId,
+              title: payload.title,
+              markdown: finalMarkdown,
+              parentId: payload.parentId,
+              sourceUrl: payload.sourceUrl,
+              tags: payload.tags,
+              assets,
+            });
+            return {
+              ok: true,
+              target: 'gdrive',
+              imageCount: assets.length,
+            };
+          }
+
+          throw new Error('NoteCatcher desktop app is not running (local bridge unreachable).');
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to save web clip',
+          };
+        }
+      })();
+    }
+  });
+});

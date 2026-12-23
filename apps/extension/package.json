@@ -1,0 +1,31 @@
+{
+  "name": "@notecatcher/extension",
+  "version": "0.1.0",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "dev": "wxt",
+    "dev:firefox": "wxt -b firefox",
+    "build": "wxt build",
+    "build:firefox": "wxt build -b firefox",
+    "zip": "wxt zip",
+    "zip:firefox": "wxt zip -b firefox",
+    "typecheck": "wxt prepare && tsc --noEmit"
+  },
+  "dependencies": {
+    "@notecatcher/clipper-core": "workspace:*",
+    "@notecatcher/core": "workspace:*",
+    "@notecatcher/crypto": "workspace:*",
+    "@notecatcher/i18n": "workspace:*",
+    "@notecatcher/sync-gdrive": "workspace:*",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.8",
+    "@types/react-dom": "^19.0.3",
+    "@wxt-dev/module-react": "^1.1.3",
+    "wxt": "^0.19.29"
+  }
+}

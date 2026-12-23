@@ -1,0 +1,473 @@
+use base64::Engine;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+#[cfg(desktop)]
+use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(desktop)]
+use std::net::{TcpListener, TcpStream};
+
+pub const BRIDGE_PORT: u16 = 41923;
+
+pub struct AppState {
+    pub vault_dir: Mutex<PathBuf>,
+    pub bridge_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeInfo {
+    pub enabled: bool,
+    pub port: u16,
+    pub token: String,
+    pub vault_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipAssetInput {
+    pub filename: String,
+    pub mime_type: String,
+    pub base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipPayload {
+    pub title: String,
+    pub markdown: String,
+    pub parent_id: Option<String>,
+    pub source_url: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub assets: Option<Vec<ClipAssetInput>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthCallbackResult {
+    pub code: Option<String>,
+    pub state: Option<String>,
+    pub error: Option<String>,
+    pub redirect_uri: String,
+}
+
+fn safe_join(base: &Path, relative: &str) -> Result<PathBuf, String> {
+    let rel_path = Path::new(relative);
+    let mut result = base.to_path_buf();
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(part) => result.push(part),
+            Component::CurDir => {}
+            _ => return Err(format!("Invalid relative path: {}", relative)),
+        }
+    }
+    Ok(result)
+}
+
+fn generate_hex_token() -> String {
+    let mut bytes = [0u8; 24];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+fn load_or_create_token(app_data_dir: &Path) -> String {
+    let token_path = app_data_dir.join("bridge-token.txt");
+    if let Ok(existing) = fs::read_to_string(&token_path) {
+        let trimmed = existing.trim();
+        if trimmed.len() >= 32 {
+            return trimmed.to_string();
+        }
+    }
+    let token = generate_hex_token();
+    let _ = fs::create_dir_all(app_data_dir);
+    let _ = fs::write(&token_path, &token);
+    token
+}
+
+fn default_vault_dir(app: &AppHandle) -> PathBuf {
+    let base = app
+        .path()
+        .document_dir()
+        .or_else(|_| app.path().app_data_dir())
+        .unwrap_or_else(|_| PathBuf::from("."));
+    base.join("NoteCatcher")
+}
+
+#[tauri::command]
+fn vault_get_info(state: State<'_, AppState>) -> Result<BridgeInfo, String> {
+    let dir = state.vault_dir.lock().map_err(|e| e.to_string())?;
+    Ok(BridgeInfo {
+        enabled: cfg!(desktop),
+        port: BRIDGE_PORT,
+        token: state.bridge_token.clone(),
+        vault_dir: dir.to_string_lossy().to_string(),
+    })
+}
+
+#[tauri::command]
+fn vault_set_dir(state: State<'_, AppState>, path: String) -> Result<String, String> {
+    let target = PathBuf::from(&path);
+    fs::create_dir_all(target.join(".notecatcher")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(target.join("assets")).map_err(|e| e.to_string())?;
+    let mut dir = state.vault_dir.lock().map_err(|e| e.to_string())?;
+    *dir = target;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn vault_read_text(state: State<'_, AppState>, relative_path: String) -> Result<Option<String>, String> {
+    let dir = state.vault_dir.lock().map_err(|e| e.to_string())?;
+    let full = safe_join(&dir, &relative_path)?;
+    if !full.exists() {
+        return Ok(None);
+    }
+    let content = fs::read_to_string(&full).map_err(|e| e.to_string())?;
+    Ok(Some(content))
+}
+
+#[tauri::command]
+fn vault_write_text(
+    state: State<'_, AppState>,
+    relative_path: String,
+    content: String,
+) -> Result<(), String> {
+    let dir = state.vault_dir.lock().map_err(|e| e.to_string())?;
+    let full = safe_join(&dir, &relative_path)?;
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(&full, content).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn vault_delete_path(state: State<'_, AppState>, relative_path: String) -> Result<(), String> {
+    let dir = state.vault_dir.lock().map_err(|e| e.to_string())?;
+    let full = safe_join(&dir, &relative_path)?;
+    if !full.exists() {
+        return Ok(());
+    }
+    if full.is_dir() {
+        fs::remove_dir_all(&full).map_err(|e| e.to_string())
+    } else {
+        fs::remove_file(&full).map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+fn vault_write_asset_base64(
+    state: State<'_, AppState>,
+    filename: String,
+    base64_data: String,
+) -> Result<String, String> {
+    let dir = state.vault_dir.lock().map_err(|e| e.to_string())?;
+    let clean_name = Path::new(&filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "Invalid asset filename".to_string())?;
+    let full = safe_join(&dir, &format!("assets/{}", clean_name))?;
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64_data.as_bytes())
+        .map_err(|e| e.to_string())?;
+    fs::write(&full, bytes).map_err(|e| e.to_string())?;
+    Ok(clean_name.to_string())
+}
+
+#[tauri::command]
+fn vault_read_asset_base64(
+    state: State<'_, AppState>,
+    filename: String,
+) -> Result<Option<String>, String> {
+    let dir = state.vault_dir.lock().map_err(|e| e.to_string())?;
+    let clean_name = Path::new(&filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "Invalid asset filename".to_string())?;
+    let full = safe_join(&dir, &format!("assets/{}", clean_name))?;
+    if !full.exists() {
+        return Ok(None);
+    }
+    let bytes = fs::read(&full).map_err(|e| e.to_string())?;
+    Ok(Some(base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+#[tauri::command]
+fn vault_save_exported_file(path: String, content: String) -> Result<(), String> {
+    fs::write(path, content).map_err(|e| e.to_string())
+}
+
+/// Starts a one-shot loopback HTTP server on 127.0.0.1 for Google OAuth 2.0 PKCE redirect (desktop).
+#[tauri::command]
+async fn oauth_start_loopback() -> Result<u16, String> {
+    #[cfg(desktop)]
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        drop(listener);
+        Ok(port)
+    }
+    #[cfg(not(desktop))]
+    {
+        Err("Loopback OAuth server is only available on desktop".to_string())
+    }
+}
+
+#[tauri::command]
+async fn oauth_wait_for_callback(port: u16) -> Result<OAuthCallbackResult, String> {
+    #[cfg(desktop)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let addr = format!("127.0.0.1:{}", port);
+            let listener = TcpListener::bind(&addr).map_err(|e| e.to_string())?;
+            let (mut stream, _) = listener.accept().map_err(|e| e.to_string())?;
+
+            let mut reader = BufReader::new(&stream);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).map_err(|e| e.to_string())?;
+
+            let target = request_line.split_whitespace().nth(1).unwrap_or("/");
+            let query = target.split('?').nth(1).unwrap_or("");
+
+            let mut code: Option<String> = None;
+            let mut state: Option<String> = None;
+            let mut error: Option<String> = None;
+
+            for pair in query.split('&') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    let decoded = percent_decode(v);
+                    match k {
+                        "code" => code = Some(decoded),
+                        "state" => state = Some(decoded),
+                        "error" => error = Some(decoded),
+                        _ => {}
+                    }
+                }
+            }
+
+            let html = "<!doctype html><html><body style='font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div style='text-align:center'><h2>Authentication complete</h2><p>You can close this tab and return to NoteCatcher.</p></div></body></html>";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                html.len(),
+                html
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+
+            Ok(OAuthCallbackResult {
+                code,
+                state,
+                error,
+                redirect_uri: format!("http://127.0.0.1:{}/callback", port),
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = port;
+        Err("Loopback OAuth wait is only available on desktop".to_string())
+    }
+}
+
+#[cfg(desktop)]
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+#[cfg(desktop)]
+fn start_clipper_bridge(app_handle: AppHandle) {
+    std::thread::spawn(move || {
+        let listener = match TcpListener::bind(("127.0.0.1", BRIDGE_PORT)) {
+            Ok(l) => l,
+            Err(_) => return,
+        };
+
+        for stream in listener.incoming().flatten() {
+            let handle = app_handle.clone();
+            std::thread::spawn(move || {
+                let _ = handle_bridge_connection(stream, handle);
+            });
+        }
+    });
+}
+
+#[cfg(desktop)]
+fn write_http_json(stream: &mut TcpStream, status: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        status,
+        body.len(),
+        body
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+#[cfg(desktop)]
+fn handle_bridge_connection(mut stream: TcpStream, app: AppHandle) -> Result<(), String> {
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line).map_err(|e| e.to_string())?;
+    let parts: Vec<&str> = request_line.split_whitespace().collect();
+    if parts.len() < 2 {
+        return Ok(());
+    }
+    let method = parts[0];
+    let path = parts[1];
+
+    let mut content_length: usize = 0;
+    let mut auth_header: Option<String> = None;
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+        if n == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            if key == "content-length" {
+                content_length = val.parse().unwrap_or(0);
+            } else if key == "authorization" {
+                auth_header = Some(val.to_string());
+            }
+        }
+    }
+
+    if method == "OPTIONS" {
+        write_http_json(&mut stream, "204 No Content", "");
+        return Ok(());
+    }
+
+    if method == "GET" && path == "/health" {
+        write_http_json(&mut stream, "200 OK", r#"{"ok":true,"app":"NoteCatcher"}"#);
+        return Ok(());
+    }
+
+    let state = app.state::<AppState>();
+    let expected_auth = format!("Bearer {}", state.bridge_token);
+    if auth_header.as_deref() != Some(expected_auth.as_str()) {
+        write_http_json(&mut stream, "401 Unauthorized", r#"{"error":"Unauthorized"}"#);
+        return Ok(());
+    }
+
+    if method == "GET" && path == "/tree" {
+        let dir = state.vault_dir.lock().map_err(|e| e.to_string())?;
+        let tree_path = dir.join(".notecatcher/tree.json");
+        let content = fs::read_to_string(&tree_path)
+            .unwrap_or_else(|_| r#"{"schemaVersion":1,"nodes":{},"assets":{}}"#.to_string());
+        write_http_json(&mut stream, "200 OK", &content);
+        return Ok(());
+    }
+
+    if method == "POST" && path == "/clip" {
+        if content_length > 25 * 1024 * 1024 {
+            write_http_json(&mut stream, "413 Payload Too Large", r#"{"error":"Payload too large"}"#);
+            return Ok(());
+        }
+        let mut body_buf = vec![0u8; content_length];
+        reader.read_exact(&mut body_buf).map_err(|e| e.to_string())?;
+        let payload: ClipPayload = match serde_json::from_slice(&body_buf) {
+            Ok(p) => p,
+            Err(e) => {
+                write_http_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &serde_json::json!({ "error": e.to_string() }).to_string(),
+                );
+                return Ok(());
+            }
+        };
+
+        // Write clipped assets to disk right away
+        if let Some(assets) = &payload.assets {
+            let dir = state.vault_dir.lock().map_err(|e| e.to_string())?;
+            let assets_dir = dir.join("assets");
+            let _ = fs::create_dir_all(&assets_dir);
+            for asset in assets {
+                if let Some(clean_name) = Path::new(&asset.filename).file_name() {
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&asset.base64) {
+                        let _ = fs::write(assets_dir.join(clean_name), bytes);
+                    }
+                }
+            }
+        }
+
+        let _ = app.emit("notecatcher://clip-received", &payload);
+        write_http_json(&mut stream, "200 OK", r#"{"ok":true}"#);
+        return Ok(());
+    }
+
+    write_http_json(&mut stream, "404 Not Found", r#"{"error":"Not found"}"#);
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let handle = app.handle();
+            let vault_dir = default_vault_dir(handle);
+            let _ = fs::create_dir_all(vault_dir.join(".notecatcher"));
+            let _ = fs::create_dir_all(vault_dir.join("assets"));
+
+            let app_data = handle
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| vault_dir.join(".notecatcher"));
+            let bridge_token = load_or_create_token(&app_data);
+
+            app.manage(AppState {
+                vault_dir: Mutex::new(vault_dir),
+                bridge_token,
+            });
+
+            #[cfg(desktop)]
+            start_clipper_bridge(handle.clone());
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            vault_get_info,
+            vault_set_dir,
+            vault_read_text,
+            vault_write_text,
+            vault_delete_path,
+            vault_write_asset_base64,
+            vault_read_asset_base64,
+            vault_save_exported_file,
+            oauth_start_loopback,
+            oauth_wait_for_callback
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running NoteCatcher");
+}

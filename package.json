@@ -1,0 +1,29 @@
+{
+  "name": "notecatcher-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/nightranger73/NoteCatcher",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nightranger73/NoteCatcher.git"
+  },
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "pnpm -r typecheck",
+    "build:packages": "pnpm --filter './packages/*' build",
+    "dev:app": "pnpm --filter @notecatcher/app dev",
+    "tauri:dev": "pnpm --filter @notecatcher/app tauri dev",
+    "tauri:build": "pnpm --filter @notecatcher/app tauri build",
+    "dev:ext": "pnpm --filter @notecatcher/extension dev",
+    "build:ext:chrome": "pnpm --filter @notecatcher/extension build",
+    "build:ext:firefox": "pnpm --filter @notecatcher/extension build:firefox"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

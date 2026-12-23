@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=NoteCatcher
+Comment=Tree-structured Markdown notes with E2EE Google Drive sync and PDF export
+Exec=notecatcher %U
+Icon=notecatcher
+Terminal=false
+Type=Application
+Categories=Office;Utility;TextEditor;
+Keywords=notes;markdown;tree;pdf;sync;gdrive;clipper;
+StartupWMClass=notecatcher-app

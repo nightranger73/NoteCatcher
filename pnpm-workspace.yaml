@@ -1,0 +1,10 @@
+packages:
+  - "packages/*"
+  - "apps/*"
+
+allowBuilds:
+  esbuild: true
+  "@tailwindcss/oxide": true
+  "@tauri-apps/cli": true
+  sharp: true
+  spawn-sync: false

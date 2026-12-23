@@ -1,0 +1,96 @@
+name: CI & Cross-Platform Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-and-extensions:
+    name: Test, Typecheck & Extensions (Chrome + Firefox)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm --filter @notecatcher/app build
+      - run: pnpm --filter @notecatcher/extension zip
+      - run: pnpm --filter @notecatcher/extension zip:firefox
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-extensions
+          path: apps/extension/.output/*.zip
+
+  build-desktop:
+    name: Build Tauri Desktop (${{ matrix.platform }})
+    needs: test-and-extensions
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-22.04
+          - platform: windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux Tauri dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @notecatcher/app tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notecatcher-${{ matrix.platform }}
+          path: |
+            apps/app/src-tauri/target/release/bundle/deb/*.deb
+            apps/app/src-tauri/target/release/bundle/appimage/*.AppImage
+            apps/app/src-tauri/target/release/bundle/msi/*.msi
+            apps/app/src-tauri/target/release/bundle/nsis/*.exe
+
+  build-android:
+    name: Build Tauri Android APK
+    needs: test-and-extensions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - name: Install Android NDK
+        run: |
+          sdkmanager "ndk;26.3.11579264"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @notecatcher/app tauri android init --ci
+      - run: pnpm --filter @notecatcher/app tauri android build --apk --target aarch64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notecatcher-android-apk
+          path: apps/app/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
