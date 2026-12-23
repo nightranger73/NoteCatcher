@@ -13,6 +13,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
+        with:
+          version: 12.29.0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -43,6 +45,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
+        with:
+          version: 12.29.0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -52,7 +56,7 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @notecatcher/app tauri build
       - uses: actions/upload-artifact@v4
@@ -71,6 +75,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
+        with:
+          version: 12.29.0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -93,4 +99,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: notecatcher-android-apk
-          path: apps/app/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
+          path: apps/app/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
