@@ -1,6 +1,6 @@
 # Maintainer: nightranger73 <https://github.com/nightranger73>
 pkgname=notecatcher-git
-pkgver=0.1.0.r0.g0000000
+pkgver=0.1.0.r0.g55008c8
 pkgrel=1
 pkgdesc="Tree-structured Markdown note-taking app with PDF export, E2EE Google Drive sync, and Firefox/Chrome Web Clipper"
 arch=('x86_64' 'aarch64')
@@ -57,8 +57,8 @@ build() {
   # 1. Build Tauri frontend (React + Vite + CodeMirror 6)
   pnpm --filter @notecatcher/app build
 
-  # 2. Build native Linux Tauri binary
-  cargo build --release --offline --manifest-path apps/app/src-tauri/Cargo.toml
+  # 2. Build native Linux Tauri binary with embedded frontend assets (custom-protocol)
+  cargo build --release --offline --features custom-protocol --manifest-path apps/app/src-tauri/Cargo.toml
 
   # 3. Build Firefox and Chrome Web Clipper extensions
   pnpm build:ext:chrome
