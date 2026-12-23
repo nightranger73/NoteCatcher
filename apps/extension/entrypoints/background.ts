@@ -1,10 +1,11 @@
 import {
   buildAssetFilename,
   computeSha256Hex,
+  detectImageMimeType,
   type VaultTreeState,
 } from '@notecatcher/core';
 import { decodeDataUri, rewriteMarkdownImageUrls } from '@notecatcher/clipper-core';
-import { bytesToBase64 } from '@notecatcher/crypto';
+import { base64ToBytes, bytesToBase64 } from '@notecatcher/crypto';
 import {
   EncryptedDriveSyncEngine,
   GoogleDriveApiTransport,
@@ -71,40 +72,100 @@ async function isDesktopBridgeAlive(port: number): Promise<boolean> {
   }
 }
 
-async function fetchImageAssets(imageUrls: string[]): Promise<{
+function extractMarkdownImageUrls(markdown: string): string[] {
+  const urls = new Set<string>();
+  const regex = /!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+  for (const match of markdown.matchAll(regex)) {
+    const u = match[1]?.trim();
+    if (u && (u.startsWith('http://') || u.startsWith('https://') || u.startsWith('data:') || u.startsWith('blob:'))) {
+      urls.add(u);
+    }
+  }
+  return Array.from(urls);
+}
+
+async function downloadSingleImage(
+  url: string,
+  tabId?: number,
+): Promise<{ bytes: Uint8Array; mimeType: string } | null> {
+  if (url.startsWith('data:')) {
+    const decoded = decodeDataUri(url);
+    if (!decoded) return null;
+    const sniffed = detectImageMimeType(decoded.bytes, decoded.mimeType);
+    if (!sniffed) return null;
+    return { bytes: decoded.bytes, mimeType: sniffed };
+  }
+
+  // 1. Try background fetch without credentials first (avoids Chrome CORS failure on wildcard CDNs)
+  if (url.startsWith('http://') || url.startsWith('https://')) {
+    for (const creds of ['omit', 'include'] as const) {
+      try {
+        const res = await fetch(url, { credentials: creds, redirect: 'follow' });
+        if (!res.ok) continue;
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength === 0 || buf.byteLength > MAX_IMAGE_BYTES) continue;
+        const bytes = new Uint8Array(buf);
+        const mimeType = detectImageMimeType(bytes, res.headers.get('content-type'), url);
+        if (mimeType) {
+          return { bytes, mimeType };
+        }
+      } catch {
+        // Try next strategy
+      }
+    }
+  }
+
+  // 2. Fallback: ask the active page's content script to fetch with exact Referer / session / blob access
+  if (typeof tabId === 'number') {
+    try {
+      const tabRes = (await browser.tabs.sendMessage(tabId, {
+        type: 'FETCH_IMAGE_IN_TAB',
+        url,
+      })) as { ok?: boolean; base64?: string; mimeType?: string } | undefined;
+      if (tabRes?.ok && tabRes.base64) {
+        const bytes = base64ToBytes(tabRes.base64);
+        const mimeType = detectImageMimeType(bytes, tabRes.mimeType, url);
+        if (mimeType) {
+          return { bytes, mimeType };
+        }
+      }
+    } catch {
+      // Tab may have navigated away or restricted
+    }
+  }
+
+  return null;
+}
+
+async function fetchImageAssets(
+  imageUrls: string[],
+  markdown: string,
+  tabId?: number,
+): Promise<{
   urlMap: Record<string, string>;
   assets: { filename: string; mimeType: string; bytes: Uint8Array; hash: string }[];
 }> {
+  const allUrls = Array.from(new Set([...imageUrls, ...extractMarkdownImageUrls(markdown)]));
   const urlMap: Record<string, string> = {};
   const assetsByFilename = new Map<
     string,
     { filename: string; mimeType: string; bytes: Uint8Array; hash: string }
   >();
 
-  for (const url of imageUrls) {
+  for (const url of allUrls) {
     try {
-      let bytes: Uint8Array;
-      let mimeType: string;
-
-      if (url.startsWith('data:')) {
-        const decoded = decodeDataUri(url);
-        if (!decoded) continue;
-        bytes = decoded.bytes;
-        mimeType = decoded.mimeType;
-      } else {
-        const res = await fetch(url, { credentials: 'include' });
-        if (!res.ok) continue;
-        const buf = await res.arrayBuffer();
-        if (buf.byteLength === 0 || buf.byteLength > MAX_IMAGE_BYTES) continue;
-        bytes = new Uint8Array(buf);
-        mimeType = res.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png';
-      }
-
-      const hash = await computeSha256Hex(bytes);
-      const filename = buildAssetFilename(hash, mimeType);
+      const downloaded = await downloadSingleImage(url, tabId);
+      if (!downloaded) continue;
+      const hash = await computeSha256Hex(downloaded.bytes);
+      const filename = buildAssetFilename(hash, downloaded.mimeType);
       urlMap[url] = filename;
       if (!assetsByFilename.has(filename)) {
-        assetsByFilename.set(filename, { filename, mimeType, bytes, hash });
+        assetsByFilename.set(filename, {
+          filename,
+          mimeType: downloaded.mimeType,
+          bytes: downloaded.bytes,
+          hash,
+        });
       }
     } catch {
       // Skip unreachable images gracefully without failing the clip
@@ -246,9 +307,14 @@ export default defineBackground(() => {
             sourceUrl: string;
             parentId: string | null;
             tags: string[];
+            tabId?: number;
           };
 
-          const { urlMap, assets } = await fetchImageAssets(payload.imageUrls ?? []);
+          const { urlMap, assets } = await fetchImageAssets(
+            payload.imageUrls ?? [],
+            payload.markdown,
+            payload.tabId,
+          );
           const finalMarkdown = rewriteMarkdownImageUrls(payload.markdown, urlMap);
 
           const tryLocal = settings.deliveryMode === 'local' || settings.deliveryMode === 'auto';

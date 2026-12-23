@@ -2,10 +2,49 @@ import {
   extractArticleFromDocument,
   extractFullPageFromDocument,
   extractHtmlFragment,
+  normalizeDocumentImages,
   type ExtractedClip,
 } from '@notecatcher/clipper-core';
+import { bytesToBase64 } from '@notecatcher/crypto';
 
 let pickerActive = false;
+
+/**
+ * Creates a cloned Document with every live <img>'s resolved `currentSrc` copied into
+ * `data-nc-current-src` so Readability and Turndown preserve lazy/picture/srcset images.
+ */
+function cloneDocumentWithLiveImages(): Document {
+  const liveImgs = Array.from(document.querySelectorAll('img'));
+  const clone = document.cloneNode(true) as Document;
+  const clonedImgs = Array.from(clone.querySelectorAll('img'));
+
+  for (let i = 0; i < liveImgs.length && i < clonedImgs.length; i++) {
+    const live = liveImgs[i]!;
+    const target = clonedImgs[i]!;
+    const currentSrc = live.currentSrc || live.src;
+    if (currentSrc && !currentSrc.startsWith('data:image/svg+xml')) {
+      target.setAttribute('data-nc-current-src', currentSrc);
+    }
+  }
+  return clone;
+}
+
+function snapshotLiveImagesOnElement(el: Element): HTMLElement {
+  const liveImgs = Array.from(el.querySelectorAll('img'));
+  const clone = el.cloneNode(true) as HTMLElement;
+  const clonedImgs = Array.from(clone.querySelectorAll('img'));
+
+  for (let i = 0; i < liveImgs.length && i < clonedImgs.length; i++) {
+    const live = liveImgs[i]!;
+    const target = clonedImgs[i]!;
+    const currentSrc = live.currentSrc || live.src;
+    if (currentSrc && !currentSrc.startsWith('data:image/svg+xml')) {
+      target.setAttribute('data-nc-current-src', currentSrc);
+    }
+  }
+  normalizeDocumentImages(clone, window.location.href);
+  return clone;
+}
 
 function extractCurrentSelection(): ExtractedClip | null {
   const selection = window.getSelection();
@@ -17,7 +56,27 @@ function extractCurrentSelection(): ExtractedClip | null {
     container.appendChild(selection.getRangeAt(i).cloneContents());
   }
   if (!container.innerHTML.trim()) return null;
+  normalizeDocumentImages(container, window.location.href);
   return extractHtmlFragment(container.innerHTML, document.title || 'Selection', window.location.href);
+}
+
+async function fetchImageInsideTab(
+  url: string,
+): Promise<{ ok: boolean; base64?: string; mimeType?: string }> {
+  try {
+    const res = await fetch(url, { credentials: 'include' });
+    if (!res.ok) return { ok: false };
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength === 0 || buf.byteLength > 10 * 1024 * 1024) return { ok: false };
+    const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim() || '';
+    return {
+      ok: true,
+      base64: bytesToBase64(new Uint8Array(buf)),
+      mimeType,
+    };
+  } catch {
+    return { ok: false };
+  }
 }
 
 function startVisualElementPicker(bannerText: string, onPicked: (clip: ExtractedClip) => void) {
@@ -65,8 +124,9 @@ function startVisualElementPicker(bannerText: string, onPicked: (clip: Extracted
     const chosen = currentEl;
     cleanup();
     if (!chosen) return;
+    const normalized = snapshotLiveImagesOnElement(chosen);
     const clip = extractHtmlFragment(
-      chosen.outerHTML,
+      normalized.outerHTML,
       document.title || 'Page Selection',
       window.location.href,
     );
@@ -90,20 +150,27 @@ export default defineContentScript({
   main() {
     browser.runtime.onMessage.addListener((rawMessage: unknown) => {
       if (!rawMessage || typeof rawMessage !== 'object') return;
-      const message = rawMessage as { type?: string; mode?: string; bannerText?: string };
+      const message = rawMessage as {
+        type?: string;
+        mode?: string;
+        bannerText?: string;
+        url?: string;
+      };
 
       if (message.type === 'EXTRACT_CLIP') {
         try {
           if (message.mode === 'article') {
+            const prepared = cloneDocumentWithLiveImages();
             return Promise.resolve({
               ok: true,
-              clip: extractArticleFromDocument(document, window.location.href),
+              clip: extractArticleFromDocument(prepared, window.location.href),
             });
           }
           if (message.mode === 'full-page') {
+            const prepared = cloneDocumentWithLiveImages();
             return Promise.resolve({
               ok: true,
-              clip: extractFullPageFromDocument(document, window.location.href),
+              clip: extractFullPageFromDocument(prepared, window.location.href),
             });
           }
           if (message.mode === 'selection') {
@@ -123,6 +190,10 @@ export default defineContentScript({
             error: err instanceof Error ? err.message : 'Failed to extract page content',
           });
         }
+      }
+
+      if (message.type === 'FETCH_IMAGE_IN_TAB' && message.url) {
+        return fetchImageInsideTab(message.url);
       }
 
       if (message.type === 'START_VISUAL_PICKER') {

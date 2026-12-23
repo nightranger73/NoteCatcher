@@ -48,6 +48,25 @@ pub struct ClipPayload {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SavedClipAssetMeta {
+    pub filename: String,
+    pub mime_type: String,
+    pub size: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipReceivedEvent {
+    pub title: String,
+    pub markdown: String,
+    pub parent_id: Option<String>,
+    pub source_url: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub assets: Vec<SavedClipAssetMeta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OAuthCallbackResult {
     pub code: Option<String>,
     pub state: Option<String>,
@@ -406,21 +425,37 @@ fn handle_bridge_connection(mut stream: TcpStream, app: AppHandle) -> Result<(),
             }
         };
 
-        // Write clipped assets to disk right away
+        // Write clipped assets to disk right away and emit lightweight metadata (no base64 IPC bloat)
+        let mut saved_assets: Vec<SavedClipAssetMeta> = Vec::new();
         if let Some(assets) = &payload.assets {
             let dir = state.vault_dir.lock().map_err(|e| e.to_string())?;
             let assets_dir = dir.join("assets");
             let _ = fs::create_dir_all(&assets_dir);
             for asset in assets {
-                if let Some(clean_name) = Path::new(&asset.filename).file_name() {
+                if let Some(clean_name) = Path::new(&asset.filename).file_name().and_then(|s| s.to_str()) {
                     if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&asset.base64) {
-                        let _ = fs::write(assets_dir.join(clean_name), bytes);
+                        if fs::write(assets_dir.join(clean_name), &bytes).is_ok() {
+                            saved_assets.push(SavedClipAssetMeta {
+                                filename: clean_name.to_string(),
+                                mime_type: asset.mime_type.clone(),
+                                size: bytes.len(),
+                            });
+                        }
                     }
                 }
             }
         }
 
-        let _ = app.emit("notecatcher://clip-received", &payload);
+        let event_payload = ClipReceivedEvent {
+            title: payload.title,
+            markdown: payload.markdown,
+            parent_id: payload.parent_id,
+            source_url: payload.source_url,
+            tags: payload.tags,
+            assets: saved_assets,
+        };
+
+        let _ = app.emit("notecatcher://clip-received", &event_payload);
         write_http_json(&mut stream, "200 OK", r#"{"ok":true}"#);
         return Ok(());
     }

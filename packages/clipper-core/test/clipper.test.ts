@@ -56,4 +56,38 @@ describe('@notecatcher/clipper-core', () => {
     expect(decoded?.mimeType).toBe('image/png');
     expect(decoded?.bytes.byteLength).toBeGreaterThan(0);
   });
+
+  it('preserves lazy-loaded data-src, <picture> srcset, linked images, and URLs with parentheses through Readability', () => {
+    const { document } = parseHTML(`<!doctype html>
+      <html>
+        <head><title>Lazy Images Test</title></head>
+        <body>
+          <article>
+            <h1>Modern Web Page</h1>
+            <p>First long paragraph describing the article content in detail so Mozilla Readability detects this section as the primary article body without dropping media.</p>
+            <picture>
+              <source srcset="https://cdn.example.com/hero-400.webp 400w, https://cdn.example.com/hero-1200.webp 1200w" />
+              <img src="data:image/svg+xml,<svg/>" alt="Hero Banner" />
+            </picture>
+            <p>Second paragraph with a linked Wikipedia image containing parentheses in its URL.</p>
+            <a href="https://example.com/gallery">
+              <img data-src="https://upload.example.org/Foo_(bar).jpg" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="Linked Photo" />
+            </a>
+          </article>
+        </body>
+      </html>`);
+
+    const clip = extractArticleFromDocument(document as unknown as Document, 'https://blog.example.com/post');
+    expect(clip.imageUrls).toContain('https://cdn.example.com/hero-1200.webp');
+    expect(clip.imageUrls).toContain('https://upload.example.org/Foo_%28bar%29.jpg');
+    expect(clip.markdown).toContain('![Hero Banner](https://cdn.example.com/hero-1200.webp)');
+    expect(clip.markdown).toContain('![Linked Photo](https://upload.example.org/Foo_%28bar%29.jpg)');
+
+    const rewritten = rewriteMarkdownImageUrls(clip.markdown, {
+      'https://cdn.example.com/hero-1200.webp': 'hero123.webp',
+      'https://upload.example.org/Foo_%28bar%29.jpg': 'photo456.jpg',
+    });
+    expect(rewritten).toContain('![Hero Banner](assets/hero123.webp)');
+    expect(rewritten).toContain('![Linked Photo](assets/photo456.jpg)');
+  });
 });

@@ -133,6 +133,7 @@ export function App() {
     setBusy(true);
     setStatus({ type: 'info', text: t.statusSaving });
     try {
+      const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true });
       const res = (await browser.runtime.sendMessage({
         type: 'SAVE_CLIP',
         payload: {
@@ -141,6 +142,7 @@ export function App() {
           imageUrls: clip.imageUrls,
           sourceUrl: clip.sourceUrl,
           parentId: parentId || null,
+          tabId: activeTab?.id,
           tags: tags
             .split(',')
             .map((tag) => tag.trim())

@@ -7,6 +7,7 @@ import {
   createFolder,
   createNoteMeta,
   deleteNode,
+  detectImageMimeType,
   extractAssetRefs,
   getRelativeFsPath,
   moveNode,
@@ -106,5 +107,13 @@ describe('@notecatcher/core', () => {
     const results = searchNotes(notes, 'tauri linux');
     expect(results).toHaveLength(1);
     expect(results[0]?.noteId).toBe('1');
+  });
+
+  it('detects image MIME types from magic bytes and rejects HTML error pages', () => {
+    expect(detectImageMimeType(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]))).toBe('image/png');
+    expect(detectImageMimeType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), 'application/octet-stream')).toBe('image/jpeg');
+    expect(
+      detectImageMimeType(new TextEncoder().encode('<!DOCTYPE html><html><body>403</body></html>'), 'image/png'),
+    ).toBeNull();
   });
 });

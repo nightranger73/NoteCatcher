@@ -44,7 +44,7 @@ interface ClipReceivedPayload {
   parentId?: string | null;
   sourceUrl?: string | null;
   tags?: string[] | null;
-  assets?: { filename: string; mimeType: string; base64: string }[] | null;
+  assets?: { filename: string; mimeType: string; size?: number; base64?: string }[] | null;
 }
 
 export function App() {
@@ -125,24 +125,43 @@ export function App() {
 
         if (payload.assets?.length) {
           for (const asset of payload.assets) {
-            const bytes = base64ToBytes(asset.base64);
-            await storage.saveAssetBytes(bytes, asset.mimeType);
+            if (asset.base64) {
+              const bytes = base64ToBytes(asset.base64);
+              await storage.saveAssetBytes(bytes, asset.mimeType);
+            }
           }
         }
 
         const hash = await computeSha256Hex(payload.markdown);
+        const receivedAt = nowIso();
         setTree((prevTree) => {
           const validParent =
             payload.parentId && prevTree.nodes[payload.parentId]?.type === 'folder'
               ? payload.parentId
               : null;
-          const { tree: nextTree, note } = createNoteMeta(prevTree, {
-            title: payload.title || tApp.webClipDefault,
-            parentId: validParent,
-            sourceUrl: payload.sourceUrl ?? undefined,
-            tags: payload.tags ?? ['web-clip'],
-            contentHash: hash,
-          });
+          const nextAssets = { ...prevTree.assets };
+          if (payload.assets?.length) {
+            for (const asset of payload.assets) {
+              nextAssets[asset.filename] = {
+                id: asset.filename,
+                hash: asset.filename.split('.')[0] ?? asset.filename,
+                filename: asset.filename,
+                mimeType: asset.mimeType,
+                size: asset.size ?? 0,
+                createdAt: receivedAt,
+              };
+            }
+          }
+          const { tree: nextTree, note } = createNoteMeta(
+            { ...prevTree, assets: nextAssets },
+            {
+              title: payload.title || tApp.webClipDefault,
+              parentId: validParent,
+              sourceUrl: payload.sourceUrl ?? undefined,
+              tags: payload.tags ?? ['web-clip'],
+              contentHash: hash,
+            },
+          );
           const doc: NoteDocument = { meta: note, body: payload.markdown };
           void storage.writeNote(nextTree, doc).then(() => storage.saveTree(nextTree));
           setNotesCache((prev) => ({ ...prev, [note.id]: doc }));
