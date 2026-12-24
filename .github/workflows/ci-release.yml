@@ -3,8 +3,14 @@ name: CI & Cross-Platform Build
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional release tag (e.g. v0.1.0; leave empty for rolling nightly pre-release)'
+        required: false
+        type: string
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -107,3 +113,67 @@ jobs:
         with:
           name: notecatcher-android-apk
           path: apps/app/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [test-and-extensions, build-desktop, build-android]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v6
+        with:
+          path: downloaded-artifacts
+
+      - name: Prepare release assets & checksums
+        run: |
+          mkdir -p release-files
+          find downloaded-artifacts -type f \( \
+            -name '*.deb' -o \
+            -name '*.AppImage' -o \
+            -name '*.msi' -o \
+            -name '*.exe' -o \
+            -name '*.apk' -o \
+            -name '*.zip' \
+          \) -exec cp -v {} release-files/ \;
+          (cd release-files && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-files/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            PRERELEASE_FLAG=""
+            TITLE="NoteCatcher ${TAG}"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            TAG="$INPUT_TAG"
+            PRERELEASE_FLAG=""
+            TITLE="NoteCatcher ${TAG}"
+          else
+            TAG="nightly"
+            PRERELEASE_FLAG="--prerelease"
+            TITLE="NoteCatcher Nightly (${GITHUB_SHA::7})"
+          fi
+
+          if [[ "$TAG" == "nightly" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f "$TAG" "$GITHUB_SHA"
+            git push -f origin "refs/tags/${TAG}"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE"
+            gh release upload "$TAG" release-files/* --clobber
+          else
+            gh release create "$TAG" release-files/* \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --generate-notes \
+              $PRERELEASE_FLAG
+          fi
