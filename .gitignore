@@ -4,6 +4,10 @@ dist/
 .wxt/
 apps/app/src-tauri/target/
 apps/app/src-tauri/gen/
+packaging/arch/src/
+packaging/arch/pkg/
+packaging/arch/notecatcher-git/
+packaging/arch/*.pkg.tar.*
 *.local
 .env
 .env.*
