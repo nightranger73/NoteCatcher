@@ -50,9 +50,15 @@ pnpm build:ext:chrome    # -> apps/extension/.output/chrome-mv3
 pnpm build:ext:firefox   # -> apps/extension/.output/firefox-mv2
 ```
 
-## Installing the Browser Extension (Local / Unpacked)
-- **Chrome / Chromium / Edge / Brave**: open `chrome://extensions`, enable *Developer mode*, click *Load unpacked*, and select `apps/extension/.output/chrome-mv3`.
-- **Firefox**: open `about:debugging#/runtime/this-firefox`, click *Load Temporary Add-on*, and select `apps/extension/.output/firefox-mv2/manifest.json` (or build a zip archive with `pnpm --filter @notecatcher/extension zip:firefox`).
+## Installing the Browser Extension (Windows & Linux)
+Pre-built browser extensions are published on every **GitHub Release** (and as GitHub Actions artifacts `notecatcher-extension-chrome` and `notecatcher-extension-firefox`):
+
+- **Chrome / Edge / Brave / Chromium**:
+  - **Option A (`.crx`)**: download `NoteCatcher-WebClipper-<version>-chrome.crx`, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, and drag & drop the `.crx` file onto the extensions page. *(Note: standard Google Chrome on Windows may disable off-store `.crx` extensions on restart — if that happens, use Option B below.)*
+  - **Option B (`.zip` — works on all Chrome versions including Windows)**: download `NoteCatcher-WebClipper-<version>-chrome.zip`, extract it to a permanent folder (e.g. `C:\Users\<you>\NoteCatcher-Extension\`), open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the extracted folder (or `apps/extension/.output/chrome-mv3` when building locally).
+- **Firefox**:
+  1. Download `NoteCatcher-WebClipper-<version>-firefox.xpi` from the GitHub Release.
+  2. Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and select the `.xpi` file directly (or `apps/extension/.output/firefox-mv2/manifest.json` when building locally). On Firefox Developer Edition / Nightly / LibreWolf with `xpinstall.signatures.required = false`, you can drag and drop the `.xpi` file directly onto Firefox to install it permanently.
 
 ## Arch Linux (`PKGBUILD`)
 A VCS `PKGBUILD` is included in [packaging/arch/PKGBUILD](./packaging/arch/PKGBUILD). It builds `notecatcher-git` directly from `https://github.com/nightranger73/NoteCatcher.git`, generates a monotonic `pkgver` from Git tags plus commit count (`<tag>.r<commits>.g<hash>`, e.g. `0.1.0.r12.g1a2b3c4`), and installs:

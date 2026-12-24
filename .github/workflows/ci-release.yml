@@ -35,10 +35,29 @@ jobs:
       - run: pnpm --filter @notecatcher/app build
       - run: pnpm --filter @notecatcher/extension zip
       - run: pnpm --filter @notecatcher/extension zip:firefox
+      - name: Prepare packaged browser extensions (Chrome .crx + .zip & Firefox .xpi)
+        env:
+          CHROME_EXTENSION_PEM: ${{ secrets.CHROME_EXTENSION_PEM }}
+        run: |
+          mkdir -p dist-extensions
+          for f in apps/extension/.output/*-chrome.zip; do
+            cp -v "$f" dist-extensions/
+            node apps/extension/scripts/pack-crx3.mjs "$f" "dist-extensions/$(basename "${f%.zip}.crx")"
+          done
+          for f in apps/extension/.output/*-firefox.zip; do
+            cp -v "$f" "dist-extensions/$(basename "${f%.zip}.xpi")"
+          done
+          ls -lh dist-extensions/
       - uses: actions/upload-artifact@v6
         with:
-          name: browser-extensions
-          path: apps/extension/.output/*.zip
+          name: notecatcher-extension-chrome
+          path: |
+            dist-extensions/*-chrome.crx
+            dist-extensions/*-chrome.zip
+      - uses: actions/upload-artifact@v6
+        with:
+          name: notecatcher-extension-firefox
+          path: dist-extensions/*-firefox.xpi
 
   build-desktop:
     name: Build Tauri Desktop (${{ matrix.platform }})
@@ -137,8 +156,10 @@ jobs:
             -name '*.msi' -o \
             -name '*.exe' -o \
             -name '*.apk' -o \
-            -name '*.zip' \
-          \) -exec cp -v {} release-files/ \;
+            -name '*.zip' -o \
+            -name '*.crx' -o \
+            -name '*.xpi' \
+          \) ! -name '*-sources.zip' -exec cp -v {} release-files/ \;
           (cd release-files && sha256sum * > SHA256SUMS.txt)
           ls -lh release-files/
 

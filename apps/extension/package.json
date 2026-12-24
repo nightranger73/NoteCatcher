@@ -11,6 +11,7 @@
     "build:firefox": "wxt build -b firefox",
     "zip": "wxt zip",
     "zip:firefox": "wxt zip -b firefox",
+    "crx": "node scripts/pack-crx3.mjs .output/NoteCatcher-WebClipper-0.1.0-chrome.zip",
     "typecheck": "wxt prepare && tsc --noEmit"
   },
   "dependencies": {

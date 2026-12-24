@@ -2,6 +2,10 @@ import { defineConfig } from 'wxt';
 
 export default defineConfig({
   modules: ['@wxt-dev/module-react'],
+  zip: {
+    name: 'NoteCatcher-WebClipper',
+    artifactTemplate: '{{name}}-{{version}}-{{browser}}.zip',
+  },
   manifest: {
     name: 'NoteCatcher Web Clipper',
     description:
