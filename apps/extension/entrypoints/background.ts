@@ -7,6 +7,7 @@ import {
 import { decodeDataUri, rewriteMarkdownImageUrls } from '@notecatcher/clipper-core';
 import { base64ToBytes, bytesToBase64 } from '@notecatcher/crypto';
 import {
+  DEFAULT_DROPBOX_APP_KEY,
   DropboxVaultTransport,
   EncryptedCloudSyncEngine,
   exchangeDropboxAuthCode,
@@ -16,7 +17,7 @@ import {
 } from '@notecatcher/sync';
 
 const BUILTIN_DROPBOX_APP_KEY =
-  (import.meta.env.VITE_DROPBOX_APP_KEY as string | undefined)?.trim() ?? '';
+  (import.meta.env.VITE_DROPBOX_APP_KEY as string | undefined)?.trim() || DEFAULT_DROPBOX_APP_KEY;
 
 export interface ExtensionSettings {
   locale: 'en' | 'it' | 'fr' | 'de' | 'es' | 'pt' | 'zh' | 'ko';

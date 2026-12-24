@@ -121,6 +121,44 @@ export function App() {
     void loadVault();
   }, [loadVault]);
 
+  // Restore saved Dropbox encryption session on startup and auto-sync periodically
+  useEffect(() => {
+    let intervalId: ReturnType<typeof setInterval> | undefined;
+    void (async () => {
+      const restored = await syncRef.current.restoreSavedSession();
+      if (!restored) return;
+      setIsUnlocked(true);
+      try {
+        const { report } = await syncRef.current.syncNow(storageRef.current);
+        setLastSyncedAt(report.syncedAt);
+        await loadVault();
+        setCustomSyncStatus(
+          fmt(tSettings.statusSyncedNotes, {
+            down: report.downloadedNotes,
+            up: report.uploadedNotes,
+          }),
+        );
+      } catch {
+        // Offline at startup — stay usable locally
+      }
+      intervalId = setInterval(() => {
+        if (!syncRef.current.isUnlocked()) return;
+        void syncRef.current
+          .syncNow(storageRef.current)
+          .then(async ({ report }) => {
+            setLastSyncedAt(report.syncedAt);
+            if (report.downloadedNotes > 0 || report.downloadedAssets > 0) {
+              await loadVault();
+            }
+          })
+          .catch(() => {});
+      }, 5 * 60 * 1000);
+    })();
+    return () => {
+      if (intervalId) clearInterval(intervalId);
+    };
+  }, [fmt, loadVault, tSettings.statusSyncedNotes]);
+
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let unlisten: (() => void) | undefined;

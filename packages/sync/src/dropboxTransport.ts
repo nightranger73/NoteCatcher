@@ -59,25 +59,24 @@ export class DropboxVaultTransport implements RemoteVaultTransport {
     };
   }
 
-  async ensureVaultRoot(basePath: string): Promise<string> {
-    const root = normalizeVaultRoot(basePath);
-    if (!root) return '';
-
+  async ensureVaultRoot(_basePath: string): Promise<string> {
+    // Store encrypted files directly in the isolated Dropbox App Folder root ("")
+    // so no create_folder_v2 call is needed.
     const res = await this.fetcher({
       method: 'POST',
-      url: `${DROPBOX_API_BASE}/files/create_folder_v2`,
+      url: `${DROPBOX_API_BASE}/files/list_folder`,
       headers: await this.authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ path: root, autorename: false }),
+      body: JSON.stringify({ path: '', recursive: false, limit: 1 }),
     });
-
-    // 200 = created; 409 conflict/folder = already exists
-    if (res.ok || res.status === 409) {
-      return root;
+    if (res.ok) {
+      return '';
     }
     if (res.status === 401) {
       throw new Error('Dropbox authorization expired or revoked. Please reconnect Dropbox.');
     }
-    throw new Error(`Dropbox folder setup failed (${res.status}): ${res.text()}`);
+    throw new Error(
+      `Dropbox permission check failed (${res.status}): enable files.metadata.read, files.content.read, and files.content.write in Dropbox App Console -> Permissions -> Submit, then reconnect. (${res.text()})`,
+    );
   }
 
   async listFiles(vaultRoot: string): Promise<RemoteFileEntry[]> {
@@ -150,7 +149,7 @@ export class DropboxVaultTransport implements RemoteVaultTransport {
     mimeType?: string;
   }): Promise<RemoteFileEntry> {
     const root = normalizeVaultRoot(params.vaultRoot);
-    const targetPath = params.existingFileId || `${root}/${params.name}`;
+    const targetPath = params.existingFileId || (root ? `${root}/${params.name}` : `/${params.name}`);
 
     const res = await this.fetcher({
       method: 'POST',

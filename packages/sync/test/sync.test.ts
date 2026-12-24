@@ -139,6 +139,7 @@ describe('@notecatcher/sync (Dropbox E2EE)', () => {
     const pkce = await startDropboxPkceAuth('test-app-key');
     expect(pkce.authUrl).toContain('https://www.dropbox.com/oauth2/authorize');
     expect(pkce.authUrl).toContain('token_access_type=offline');
+    expect(pkce.authUrl).toContain('files.content.write');
     expect(pkce.authUrl).toContain('code_challenge_method=S256');
     expect(pkce.authUrl).not.toContain('redirect_uri');
 

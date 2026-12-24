@@ -1,6 +1,7 @@
 import type { VaultTreeState } from '@notecatcher/core';
 import { base64ToBytes, bytesToBase64, utf8ToBytes, type VaultSession } from '@notecatcher/crypto';
 import {
+  DEFAULT_DROPBOX_APP_KEY,
   DropboxVaultTransport,
   EncryptedCloudSyncEngine,
   defaultHttpFetcher,
@@ -16,11 +17,19 @@ import {
 } from '@notecatcher/sync';
 import { isTauriRuntime, type LocalVaultStorage } from './vaultStorage.ts';
 
-const BUILTIN_DROPBOX_APP_KEY = (import.meta.env.VITE_DROPBOX_APP_KEY as string | undefined)?.trim() ?? '';
+const BUILTIN_DROPBOX_APP_KEY =
+  (import.meta.env.VITE_DROPBOX_APP_KEY as string | undefined)?.trim() || DEFAULT_DROPBOX_APP_KEY;
 
 const APP_KEY_STORAGE = 'nc:dropbox:appKey:v1';
 const TOKENS_STORAGE = 'nc:dropbox:tokens:v1';
 const SYNC_STATE_STORAGE = 'nc:dropbox:state:v1';
+const SESSION_CACHE_STORAGE = 'nc:dropbox:session:v1';
+
+interface CachedVaultKey {
+  vaultId: string;
+  vaultRoot: string;
+  rawDekB64: string;
+}
 
 interface NativeHttpResponse {
   status: number;
@@ -120,8 +129,46 @@ export class CloudSyncController {
     return Boolean(this.pendingPkce);
   }
 
+  async restoreSavedSession(): Promise<boolean> {
+    if (this.session) return true;
+    if (!this.tokens?.refreshToken) return false;
+    const raw = localStorage.getItem(SESSION_CACHE_STORAGE);
+    if (!raw) return false;
+    try {
+      const cached = JSON.parse(raw) as CachedVaultKey;
+      const rawDek = base64ToBytes(cached.rawDekB64);
+      const dek = await globalThis.crypto.subtle.importKey(
+        'raw',
+        rawDek,
+        { name: 'AES-GCM', length: 256 },
+        true,
+        ['encrypt', 'decrypt'],
+      );
+      this.session = { vaultId: cached.vaultId, dek };
+      this.vaultRoot = cached.vaultRoot;
+      return true;
+    } catch {
+      localStorage.removeItem(SESSION_CACHE_STORAGE);
+      return false;
+    }
+  }
+
+  private async persistSession(session: VaultSession, vaultRoot: string): Promise<void> {
+    try {
+      const exported = new Uint8Array(await globalThis.crypto.subtle.exportKey('raw', session.dek));
+      const cached: CachedVaultKey = {
+        vaultId: session.vaultId,
+        vaultRoot,
+        rawDekB64: bytesToBase64(exported),
+      };
+      localStorage.setItem(SESSION_CACHE_STORAGE, JSON.stringify(cached));
+    } catch {
+      // Ignore if crypto key export is unavailable
+    }
+  }
+
   isUnlocked(): boolean {
-    return Boolean(this.session && this.vaultRoot);
+    return Boolean(this.session && this.vaultRoot !== null);
   }
 
   getLastSyncedAt(): string | null {
@@ -176,6 +223,7 @@ export class CloudSyncController {
     this.syncState = null;
     localStorage.removeItem(TOKENS_STORAGE);
     localStorage.removeItem(SYNC_STATE_STORAGE);
+    localStorage.removeItem(SESSION_CACHE_STORAGE);
   }
 
   private async getValidAccessToken(): Promise<string> {
@@ -208,6 +256,7 @@ export class CloudSyncController {
     const res = await engine.initOrUnlockRemoteVault(password);
     this.session = res.session;
     this.vaultRoot = res.vaultRoot;
+    await this.persistSession(res.session, res.vaultRoot);
     if (!this.syncState || this.syncState.vaultId !== res.session.vaultId) {
       this.syncState = {
         vaultId: res.session.vaultId,
@@ -220,7 +269,7 @@ export class CloudSyncController {
   }
 
   async changePassword(currentPassword: string, newPassword: string): Promise<void> {
-    if (!this.vaultRoot) throw new Error('Remote vault is not initialized');
+    if (this.vaultRoot === null) throw new Error('Remote vault is not initialized');
     const engine = this.createEngine();
     const rotated = await engine.rotateRemotePassword(
       this.vaultRoot,
@@ -228,10 +277,11 @@ export class CloudSyncController {
       newPassword,
     );
     this.session = rotated.session;
+    await this.persistSession(rotated.session, this.vaultRoot);
   }
 
   async syncNow(storage: LocalVaultStorage): Promise<{ report: SyncReport; mergedTree: VaultTreeState }> {
-    if (!this.session || !this.vaultRoot) {
+    if (!this.session || this.vaultRoot === null) {
       throw new Error('Unlock your Dropbox vault with your Master Password first');
     }
 
