@@ -5,7 +5,7 @@ const DROPBOX_AUTH_URL = 'https://www.dropbox.com/oauth2/authorize';
 const DROPBOX_TOKEN_URL = 'https://api.dropbox.com/oauth2/token';
 
 /** Public OAuth 2.0 PKCE App Key for NoteCatcher (no client_secret is used). */
-export const DEFAULT_DROPBOX_APP_KEY = '1vajwxnkxvdwb84';
+export const DEFAULT_DROPBOX_APP_KEY = 'wzonyxyj7wn3twm';
 
 export interface DropboxTokens {
   accessToken: string;
