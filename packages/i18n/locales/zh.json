@@ -42,7 +42,9 @@
     "newSubfolder": "新建子文件夹",
     "exportBranchPdf": "将此分支导出为 PDF",
     "rename": "重命名",
-    "delete": "删除"
+    "delete": "删除",
+    "dropToRoot": "拖放到此处移动到根目录",
+    "dragToMove": "拖动以移动或重新排序"
   },
   "editor": {
     "placeholder": "使用 Markdown 编写笔记...（可直接粘贴或拖拽图片）",

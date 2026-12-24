@@ -42,7 +42,9 @@
     "newSubfolder": "Nova subpasta",
     "exportBranchPdf": "Exportar ramo para PDF",
     "rename": "Renomear",
-    "delete": "Excluir"
+    "delete": "Excluir",
+    "dropToRoot": "Solte aqui para mover para a raiz",
+    "dragToMove": "Arraste para mover ou reordenar"
   },
   "editor": {
     "placeholder": "Escreva sua nota em Markdown... (cole ou arraste imagens aqui)",

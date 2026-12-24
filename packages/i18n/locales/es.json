@@ -42,7 +42,9 @@
     "newSubfolder": "Nueva subcarpeta",
     "exportBranchPdf": "Exportar rama a PDF",
     "rename": "Renombrar",
-    "delete": "Eliminar"
+    "delete": "Eliminar",
+    "dropToRoot": "Suelta aquí para mover a la raíz",
+    "dragToMove": "Arrastra para mover o reordenar"
   },
   "editor": {
     "placeholder": "Escribe tu nota en Markdown... (pega o arrastra imágenes aquí)",

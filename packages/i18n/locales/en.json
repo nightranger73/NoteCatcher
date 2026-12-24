@@ -42,7 +42,9 @@
     "newSubfolder": "New subfolder",
     "exportBranchPdf": "Export branch to PDF",
     "rename": "Rename",
-    "delete": "Delete"
+    "delete": "Delete",
+    "dropToRoot": "Drop here to move to root",
+    "dragToMove": "Drag to move or reorder"
   },
   "editor": {
     "placeholder": "Write your note in Markdown... (paste or drag & drop images here)",

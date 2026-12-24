@@ -42,7 +42,9 @@
     "newSubfolder": "Neuer Unterordner",
     "exportBranchPdf": "Zweig als PDF exportieren",
     "rename": "Umbenennen",
-    "delete": "Löschen"
+    "delete": "Löschen",
+    "dropToRoot": "Hier ablegen, um ins Hauptverzeichnis zu verschieben",
+    "dragToMove": "Ziehen zum Verschieben oder Neuordnen"
   },
   "editor": {
     "placeholder": "Schreibe deine Notiz in Markdown... (Bilder einfügen oder hierher ziehen)",

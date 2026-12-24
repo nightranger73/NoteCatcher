@@ -42,7 +42,9 @@
     "newSubfolder": "Nouveau sous-dossier",
     "exportBranchPdf": "Exporter la branche en PDF",
     "rename": "Renommer",
-    "delete": "Supprimer"
+    "delete": "Supprimer",
+    "dropToRoot": "Déposer ici pour déplacer à la racine",
+    "dragToMove": "Glisser pour déplacer ou réorganiser"
   },
   "editor": {
     "placeholder": "Écrivez votre note en Markdown... (collez ou glissez des images ici)",

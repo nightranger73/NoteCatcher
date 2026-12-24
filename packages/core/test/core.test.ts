@@ -116,4 +116,39 @@ describe('@notecatcher/core', () => {
       detectImageMimeType(new TextEncoder().encode('<!DOCTYPE html><html><body>403</body></html>'), 'image/png'),
     ).toBeNull();
   });
+
+  it('moves and reorders notes and folders across parents deterministically', () => {
+    let tree = createEmptyTree();
+    tree = createFolder(tree, { name: 'Folder A', id: 'f-a' }).tree;
+    tree = createFolder(tree, { name: 'Folder B', id: 'f-b' }).tree;
+    tree = createNoteMeta(tree, { title: 'Note 1', parentId: 'f-a', id: 'n-1' }).tree;
+    tree = createNoteMeta(tree, { title: 'Note 2', parentId: 'f-a', id: 'n-2' }).tree;
+    tree = createNoteMeta(tree, { title: 'Note 3', parentId: 'f-a', id: 'n-3' }).tree;
+
+    // Reorder Note 3 before Note 1 inside Folder A
+    tree = moveNode(tree, 'n-3', 'f-a', { beforeId: 'n-1' });
+    expect(collectSubtreeNotes(tree, 'f-a').map((n) => n.id)).toEqual(['n-3', 'n-1', 'n-2']);
+
+    // Reorder Note 3 after Note 1
+    tree = moveNode(tree, 'n-3', 'f-a', { afterId: 'n-1' });
+    expect(collectSubtreeNotes(tree, 'f-a').map((n) => n.id)).toEqual(['n-1', 'n-3', 'n-2']);
+
+    // No-op move returns exact same tree reference
+    const sameTree = moveNode(tree, 'n-3', 'f-a', { afterId: 'n-1' });
+    expect(sameTree).toBe(tree);
+
+    // Move Note 2 into Folder B
+    tree = moveNode(tree, 'n-2', 'f-b');
+    expect(collectSubtreeNotes(tree, 'f-a').map((n) => n.id)).toEqual(['n-1', 'n-3']);
+    expect(collectSubtreeNotes(tree, 'f-b').map((n) => n.id)).toEqual(['n-2']);
+
+    // Move Note 1 to root
+    tree = moveNode(tree, 'n-1', null);
+    expect(tree.nodes['n-1']?.parentId).toBeNull();
+
+    // Reorder Folder B before Folder A at root
+    tree = moveNode(tree, 'f-b', null, { beforeId: 'f-a' });
+    expect(tree.nodes['f-b']?.order).toBe(0);
+    expect(tree.nodes['f-a']?.order).toBe(1);
+  });
 });

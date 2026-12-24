@@ -20,8 +20,10 @@ import {
   nowIso,
   renameNode,
   searchNotes,
+  type MoveNodePosition,
   type NodeId,
   type NoteDocument,
+  type NoteMeta,
   type VaultTreeState,
 } from '@notecatcher/core';
 import { base64ToBytes } from '@notecatcher/crypto';
@@ -315,16 +317,48 @@ export function App() {
     }
   };
 
-  const handleMoveNode = async (id: NodeId, newParentId: NodeId | null) => {
+  const handleMoveNode = async (
+    id: NodeId,
+    newParentId: NodeId | null,
+    position?: MoveNodePosition,
+  ) => {
     try {
-      const nextTree = moveNode(tree, id, newParentId);
+      const nextTree = moveNode(tree, id, newParentId, position);
+      if (nextTree === tree) return;
       setTree(nextTree);
-      const affectedNotes = collectSubtreeNotes(nextTree, id);
-      for (const noteMeta of affectedNotes) {
+
+      const subtreeIds = new Set(collectSubtreeNotes(nextTree, id).map((n) => n.id));
+      const changedNoteMetas: NoteMeta[] = [];
+      for (const node of Object.values(nextTree.nodes)) {
+        if (node.type !== 'note' || node.deletedAt) continue;
+        const prev = tree.nodes[node.id];
+        const metaChanged =
+          subtreeIds.has(node.id) ||
+          !prev ||
+          prev.parentId !== node.parentId ||
+          prev.order !== node.order;
+        if (metaChanged) {
+          changedNoteMetas.push(node);
+        }
+      }
+
+      if (changedNoteMetas.length > 0) {
+        setNotesCache((prev) => {
+          const updated = { ...prev };
+          for (const meta of changedNoteMetas) {
+            const existing = updated[meta.id];
+            if (existing) {
+              updated[meta.id] = { ...existing, meta };
+            }
+          }
+          return updated;
+        });
+      }
+
+      for (const noteMeta of changedNoteMetas) {
         const doc = notesCache[noteMeta.id];
         if (doc) {
-          const updated = { ...doc, meta: noteMeta };
-          await storageRef.current.writeNote(nextTree, updated);
+          await storageRef.current.writeNote(nextTree, { ...doc, meta: noteMeta });
         }
       }
       await storageRef.current.saveTree(nextTree);
@@ -606,7 +640,7 @@ export function App() {
               onCreateNote={(pid) => void handleCreateNote(pid)}
               onRenameNode={(id, name) => void handleRenameNode(id, name)}
               onDeleteNode={(id) => void handleDeleteNode(id)}
-              onMoveNode={(id, pid) => void handleMoveNode(id, pid)}
+              onMoveNode={(id, pid, pos) => void handleMoveNode(id, pid, pos)}
               onExportFolderPdf={(fid) => void handleExportFolderPdf(fid)}
             />
           </div>

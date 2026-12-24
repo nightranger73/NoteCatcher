@@ -149,11 +149,18 @@ export function isDescendantOf(
   return false;
 }
 
+export interface MoveNodePosition {
+  /** Place the moved node immediately before this sibling ID inside `newParentId`. */
+  beforeId?: NodeId;
+  /** Place the moved node immediately after this sibling ID inside `newParentId`. */
+  afterId?: NodeId;
+}
+
 export function moveNode(
   tree: VaultTreeState,
   id: NodeId,
   newParentId: NodeId | null,
-  newOrder?: number,
+  newOrderOrPosition?: number | MoveNodePosition,
 ): VaultTreeState {
   const node = tree.nodes[id];
   if (!node) {
@@ -168,20 +175,84 @@ export function moveNode(
       throw new Error('Cannot move a folder into itself or one of its descendants');
     }
   }
+
   const now = nowIso();
-  const order = newOrder ?? nextOrderForParent(tree, newParentId);
+
+  // Explicit numeric order (legacy / direct API)
+  if (typeof newOrderOrPosition === 'number') {
+    return {
+      ...tree,
+      updatedAt: now,
+      nodes: {
+        ...tree.nodes,
+        [id]: {
+          ...node,
+          parentId: newParentId,
+          order: newOrderOrPosition,
+          updatedAt: now,
+        },
+      },
+    };
+  }
+
+  const position = newOrderOrPosition;
+  const currentSameType = getChildren(tree, newParentId).filter((s) => s.type === node.type);
+  const siblingsWithoutMoved = currentSameType.filter((s) => s.id !== id);
+
+  let insertIdx = siblingsWithoutMoved.length;
+  if (position?.beforeId) {
+    const targetIdx = siblingsWithoutMoved.findIndex((s) => s.id === position.beforeId);
+    if (targetIdx !== -1) {
+      insertIdx = targetIdx;
+    } else {
+      const ref = tree.nodes[position.beforeId];
+      if (ref && ref.type !== node.type) {
+        insertIdx = node.type === 'note' ? 0 : siblingsWithoutMoved.length;
+      }
+    }
+  } else if (position?.afterId) {
+    const targetIdx = siblingsWithoutMoved.findIndex((s) => s.id === position.afterId);
+    if (targetIdx !== -1) {
+      insertIdx = targetIdx + 1;
+    } else {
+      const ref = tree.nodes[position.afterId];
+      if (ref && ref.type !== node.type) {
+        insertIdx = node.type === 'note' ? 0 : siblingsWithoutMoved.length;
+      }
+    }
+  }
+
+  // No-op check: same parent and already at the exact target index
+  if (node.parentId === newParentId) {
+    const prevIdx = currentSameType.findIndex((s) => s.id === id);
+    if (prevIdx === insertIdx) {
+      return tree;
+    }
+  }
+
+  const ordered = [
+    ...siblingsWithoutMoved.slice(0, insertIdx),
+    node,
+    ...siblingsWithoutMoved.slice(insertIdx),
+  ];
+
+  const nextNodes: Record<NodeId, TreeNode> = { ...tree.nodes };
+  ordered.forEach((item, index) => {
+    const isMoved = item.id === id;
+    if (isMoved || item.order !== index) {
+      nextNodes[item.id] = {
+        ...item,
+        parentId: isMoved ? newParentId : item.parentId,
+        order: index,
+        updatedAt: now,
+      };
+    }
+  });
+
   return {
     ...tree,
     updatedAt: now,
-    nodes: {
-      ...tree.nodes,
-      [id]: {
-        ...node,
-        parentId: newParentId,
-        order,
-        updatedAt: now,
-      },
-    },
+    nodes: nextNodes,
   };
 }
 

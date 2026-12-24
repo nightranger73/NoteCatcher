@@ -42,7 +42,9 @@
     "newSubfolder": "Nuova sottocartella",
     "exportBranchPdf": "Esporta ramo in PDF",
     "rename": "Rinomina",
-    "delete": "Elimina"
+    "delete": "Elimina",
+    "dropToRoot": "Rilascia qui per spostare nella radice",
+    "dragToMove": "Trascina per spostare o riordinare"
   },
   "editor": {
     "placeholder": "Scrivi la tua nota in Markdown... (incolla o trascina immagini qui)",
