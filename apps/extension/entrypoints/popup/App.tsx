@@ -18,14 +18,7 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   bridgePort: 41923,
   bridgeToken: '',
   deliveryMode: 'auto',
-  cloudProvider: 'webdav',
-  webdavUrl: '',
-  webdavUsername: '',
-  webdavPassword: '',
-  githubRepo: '',
-  githubBranch: 'main',
-  githubToken: '',
-  googleClientId: '',
+  dropboxAppKey: '',
   masterPassword: '',
 };
 
@@ -40,9 +33,11 @@ export function App() {
   const [parentId, setParentId] = useState('');
   const [folders, setFolders] = useState<{ id: string; label: string }[]>([]);
   const [desktopAlive, setDesktopAlive] = useState(false);
-  const [gdriveConnected, setGdriveConnected] = useState(false);
+  const [hasBuiltInAppKey, setHasBuiltInAppKey] = useState(false);
+  const [dropboxAuthorized, setDropboxAuthorized] = useState(false);
+  const [awaitingCode, setAwaitingCode] = useState(false);
+  const [authCode, setAuthCode] = useState('');
   const [cloudReady, setCloudReady] = useState(false);
-  const [redirectUri, setRedirectUri] = useState('');
   const [settings, setSettings] = useState<ExtensionSettings>(DEFAULT_SETTINGS);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ type: 'info' | 'ok' | 'err'; text: string } | null>(null);
@@ -60,6 +55,26 @@ export function App() {
       cancelled = true;
     };
   }, [settings.locale]);
+
+  const refreshStatus = async () => {
+    const folderRes = (await browser.runtime.sendMessage({ type: 'GET_FOLDERS' })) as {
+      ok: boolean;
+      folders?: { id: string; label: string }[];
+      desktopAlive?: boolean;
+      hasBuiltInAppKey?: boolean;
+      dropboxAuthorized?: boolean;
+      dropboxAwaitingCode?: boolean;
+      cloudReady?: boolean;
+    };
+    if (folderRes?.ok) {
+      setFolders(folderRes.folders ?? []);
+      setDesktopAlive(Boolean(folderRes.desktopAlive));
+      setHasBuiltInAppKey(Boolean(folderRes.hasBuiltInAppKey));
+      setDropboxAuthorized(Boolean(folderRes.dropboxAuthorized));
+      setAwaitingCode(Boolean(folderRes.dropboxAwaitingCode));
+      setCloudReady(Boolean(folderRes.cloudReady));
+    }
+  };
 
   const extractFromActiveTab = async (targetMode: CaptureMode, currentCatalog = catalog) => {
     const extT = currentCatalog.extension;
@@ -100,21 +115,7 @@ export function App() {
       const loadedCat = await loadLocaleCatalog(mergedSettings.locale);
       setCatalog(loadedCat);
 
-      const folderRes = (await browser.runtime.sendMessage({ type: 'GET_FOLDERS' })) as {
-        ok: boolean;
-        folders?: { id: string; label: string }[];
-        desktopAlive?: boolean;
-        gdriveConnected?: boolean;
-        cloudReady?: boolean;
-        redirectUri?: string;
-      };
-      if (folderRes?.ok) {
-        setFolders(folderRes.folders ?? []);
-        setDesktopAlive(Boolean(folderRes.desktopAlive));
-        setGdriveConnected(Boolean(folderRes.gdriveConnected));
-        setCloudReady(Boolean(folderRes.cloudReady));
-        setRedirectUri(folderRes.redirectUri ?? '');
-      }
+      await refreshStatus();
 
       if (stored.pendingVisualClip) {
         const visual = stored.pendingVisualClip as ExtractedClip;
@@ -178,36 +179,51 @@ export function App() {
     e.preventDefault();
     await browser.storage.local.set({ settings });
     setStatus({ type: 'ok', text: t.statusSettingsSaved });
-    const folderRes = (await browser.runtime.sendMessage({ type: 'GET_FOLDERS' })) as {
+    await refreshStatus();
+  };
+
+  const handleBeginDropboxAuth = async () => {
+    await browser.storage.local.set({ settings });
+    const res = (await browser.runtime.sendMessage({ type: 'DROPBOX_BEGIN_AUTH' })) as {
       ok: boolean;
-      folders?: { id: string; label: string }[];
-      desktopAlive?: boolean;
-      cloudReady?: boolean;
+      error?: string;
     };
-    if (folderRes?.ok) {
-      setFolders(folderRes.folders ?? []);
-      setDesktopAlive(Boolean(folderRes.desktopAlive));
-      setCloudReady(Boolean(folderRes.cloudReady));
+    if (res?.ok) {
+      setAwaitingCode(true);
+    } else {
+      setStatus({ type: 'err', text: res?.error || tSettings.dropboxAuthError });
     }
   };
 
-  const handleGoogleSignIn = async () => {
-    await browser.storage.local.set({ settings });
+  const handleCompleteDropboxAuth = async () => {
+    if (!authCode.trim()) return;
     setBusy(true);
     try {
-      const res = (await browser.runtime.sendMessage({ type: 'GDRIVE_SIGN_IN' })) as {
-        ok: boolean;
-        error?: string;
-      };
+      await browser.storage.local.set({ settings });
+      const res = (await browser.runtime.sendMessage({
+        type: 'DROPBOX_COMPLETE_AUTH',
+        code: authCode,
+      })) as { ok: boolean; error?: string };
       if (res?.ok) {
-        setGdriveConnected(true);
-        setStatus({ type: 'ok', text: t.statusGoogleConnected });
+        setAuthCode('');
+        setAwaitingCode(false);
+        setDropboxAuthorized(true);
+        setStatus({ type: 'ok', text: tSettings.dropboxAuthorizedMsg });
+        await refreshStatus();
       } else {
-        setStatus({ type: 'err', text: res?.error || t.errGoogleLogin });
+        setStatus({ type: 'err', text: res?.error || tSettings.dropboxAuthError });
       }
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleDisconnectDropbox = async () => {
+    await browser.runtime.sendMessage({ type: 'DROPBOX_DISCONNECT' });
+    setDropboxAuthorized(false);
+    setAwaitingCode(false);
+    setCloudReady(false);
+    setStatus({ type: 'info', text: tSettings.statusDisconnected });
   };
 
   return (
@@ -235,7 +251,7 @@ export function App() {
               {t.desktopLabel}: {desktopAlive ? `🟢 ${t.desktopActive}` : `⚪ ${t.desktopClosed}`}
             </span>
             <span className="nc-pill">
-              {t.cloudLabel}: {cloudReady ? `🔒 ${t.driveReady}` : `⚪ ${t.driveDisconnected}`}
+              {t.cloudLabel}: {cloudReady ? `🔒 ${t.cloudReady}` : `⚪ ${t.cloudDisconnected}`}
             </span>
             {clip && (
               <span className="nc-pill">
@@ -372,104 +388,56 @@ export function App() {
             />
           </div>
 
-          <div className="nc-field">
-            <label className="nc-label">{tSettings.syncSection}</label>
-            <select
-              className="nc-select"
-              value={settings.cloudProvider}
-              onChange={(e) =>
-                setSettings({
-                  ...settings,
-                  cloudProvider: e.target.value as ExtensionSettings['cloudProvider'],
-                })
-              }
-            >
-              <option value="webdav">{tSettings.providerWebdav}</option>
-              <option value="github">{tSettings.providerGithub}</option>
-              <option value="gdrive">{tSettings.providerGdrive}</option>
-            </select>
-          </div>
-
-          {settings.cloudProvider === 'webdav' && (
-            <>
-              <div className="nc-field">
-                <label className="nc-label">{tSettings.webdavUrlLabel}</label>
-                <input
-                  className="nc-input"
-                  value={settings.webdavUrl}
-                  onChange={(e) => setSettings({ ...settings, webdavUrl: e.target.value })}
-                  placeholder="https://cloud.example.com/remote.php/dav/files/user"
-                />
-              </div>
-              <div className="nc-field">
-                <label className="nc-label">{tSettings.webdavUserLabel}</label>
-                <input
-                  className="nc-input"
-                  value={settings.webdavUsername}
-                  onChange={(e) => setSettings({ ...settings, webdavUsername: e.target.value })}
-                />
-              </div>
-              <div className="nc-field">
-                <label className="nc-label">{tSettings.webdavPassLabel}</label>
-                <input
-                  type="password"
-                  className="nc-input"
-                  value={settings.webdavPassword}
-                  onChange={(e) => setSettings({ ...settings, webdavPassword: e.target.value })}
-                />
-              </div>
-            </>
+          {!hasBuiltInAppKey && (
+            <div className="nc-field">
+              <label className="nc-label">{tSettings.dropboxAppKeyLabel}</label>
+              <input
+                className="nc-input"
+                value={settings.dropboxAppKey}
+                onChange={(e) => setSettings({ ...settings, dropboxAppKey: e.target.value })}
+                placeholder="xxxxxxxxxxxxxxx"
+              />
+            </div>
           )}
 
-          {settings.cloudProvider === 'github' && (
+          {!dropboxAuthorized ? (
             <>
-              <div className="nc-field">
-                <label className="nc-label">{tSettings.githubRepoLabel}</label>
-                <input
-                  className="nc-input"
-                  value={settings.githubRepo}
-                  onChange={(e) => setSettings({ ...settings, githubRepo: e.target.value })}
-                  placeholder="username/notecatcher-vault"
-                />
-              </div>
-              <div className="nc-field">
-                <label className="nc-label">{tSettings.githubTokenLabel}</label>
-                <input
-                  type="password"
-                  className="nc-input"
-                  value={settings.githubToken}
-                  onChange={(e) => setSettings({ ...settings, githubToken: e.target.value })}
-                  placeholder="github_pat_..."
-                />
-              </div>
-            </>
-          )}
-
-          {settings.cloudProvider === 'gdrive' && (
-            <>
-              <div className="nc-field">
-                <label className="nc-label">{t.googleClientIdLabel}</label>
-                <input
-                  className="nc-input"
-                  value={settings.googleClientId}
-                  onChange={(e) => setSettings({ ...settings, googleClientId: e.target.value })}
-                  placeholder="xxxx.apps.googleusercontent.com"
-                />
-                {redirectUri && (
-                  <span className="nc-label">
-                    {formatMessage(t.redirectUriLabel, { uri: redirectUri })}
-                  </span>
-                )}
-              </div>
               <button
                 type="button"
                 className="nc-btn"
-                disabled={busy || !settings.googleClientId}
-                onClick={() => void handleGoogleSignIn()}
+                disabled={busy || (!hasBuiltInAppKey && !settings.dropboxAppKey.trim())}
+                onClick={() => void handleBeginDropboxAuth()}
               >
-                {gdriveConnected ? t.googleReconnectBtn : t.googleSignInBtn}
+                {tSettings.connectDropboxBtn}
               </button>
+              {awaitingCode && (
+                <div className="nc-field">
+                  <label className="nc-label">{tSettings.pasteCodePrompt}</label>
+                  <input
+                    className="nc-input"
+                    value={authCode}
+                    onChange={(e) => setAuthCode(e.target.value)}
+                    placeholder={tSettings.pasteCodePlaceholder}
+                  />
+                  <button
+                    type="button"
+                    className="nc-btn active"
+                    disabled={busy || !authCode.trim()}
+                    onClick={() => void handleCompleteDropboxAuth()}
+                  >
+                    {tSettings.confirmCodeBtn}
+                  </button>
+                </div>
+              )}
             </>
+          ) : (
+            <button
+              type="button"
+              className="nc-btn"
+              onClick={() => void handleDisconnectDropbox()}
+            >
+              {tSettings.dropboxConnected} — {tSettings.disconnect}
+            </button>
           )}
 
           <div className="nc-field">

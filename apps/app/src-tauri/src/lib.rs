@@ -8,6 +8,13 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(desktop)]
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    WindowEvent,
+};
+
+#[cfg(desktop)]
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(desktop)]
 use std::net::{TcpListener, TcpStream};
@@ -17,6 +24,28 @@ pub const BRIDGE_PORT: u16 = 41923;
 pub struct AppState {
     pub vault_dir: Mutex<PathBuf>,
     pub bridge_token: String,
+    pub app_data_dir: PathBuf,
+    pub desktop_prefs: Mutex<DesktopPrefs>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopPrefs {
+    pub supported: bool,
+    pub minimize_to_tray: bool,
+    pub autostart: bool,
+    pub start_minimized: bool,
+}
+
+impl Default for DesktopPrefs {
+    fn default() -> Self {
+        Self {
+            supported: cfg!(desktop),
+            minimize_to_tray: true,
+            autostart: false,
+            start_minimized: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,15 +112,6 @@ pub struct NativeHttpResponse {
     pub body_base64: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OAuthCallbackResult {
-    pub code: Option<String>,
-    pub state: Option<String>,
-    pub error: Option<String>,
-    pub redirect_uri: String,
-}
-
 fn safe_join(base: &Path, relative: &str) -> Result<PathBuf, String> {
     let rel_path = Path::new(relative);
     let mut result = base.to_path_buf();
@@ -132,6 +152,111 @@ fn default_vault_dir(app: &AppHandle) -> PathBuf {
         .or_else(|_| app.path().app_data_dir())
         .unwrap_or_else(|_| PathBuf::from("."));
     base.join("NoteCatcher")
+}
+
+fn load_desktop_prefs(app_data_dir: &Path) -> DesktopPrefs {
+    let prefs_path = app_data_dir.join("desktop-prefs.json");
+    if let Ok(raw) = fs::read_to_string(&prefs_path) {
+        if let Ok(mut parsed) = serde_json::from_str::<DesktopPrefs>(&raw) {
+            parsed.supported = cfg!(desktop);
+            return parsed;
+        }
+    }
+    DesktopPrefs::default()
+}
+
+fn save_desktop_prefs(app_data_dir: &Path, prefs: &DesktopPrefs) -> Result<(), String> {
+    let _ = fs::create_dir_all(app_data_dir);
+    let prefs_path = app_data_dir.join("desktop-prefs.json");
+    let json = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
+    fs::write(prefs_path, json).map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn apply_os_autostart(enabled: bool, start_minimized: bool) -> Result<(), String> {
+    let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .ok_or_else(|| "Unable to locate XDG config directory".to_string())?;
+    let autostart_dir = config_dir.join("autostart");
+    let desktop_file = autostart_dir.join("notecatcher.desktop");
+
+    if !enabled {
+        if desktop_file.exists() {
+            fs::remove_file(&desktop_file).map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+
+    fs::create_dir_all(&autostart_dir).map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exec_line = if start_minimized {
+        format!("\"{}\" --minimized", exe.to_string_lossy())
+    } else {
+        format!("\"{}\"", exe.to_string_lossy())
+    };
+    let content = format!(
+        "[Desktop Entry]\nType=Application\nName=NoteCatcher\nComment=Tree-structured Markdown notes with E2EE Dropbox Sync\nExec={}\nIcon=notecatcher\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+        exec_line
+    );
+    fs::write(&desktop_file, content).map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn apply_os_autostart(enabled: bool, start_minimized: bool) -> Result<(), String> {
+    use std::process::Command;
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    if !enabled {
+        let _ = Command::new("reg")
+            .args(["delete", key, "/v", "NoteCatcher", "/f"])
+            .output();
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let value = if start_minimized {
+        format!("\"{}\" --minimized", exe.to_string_lossy())
+    } else {
+        format!("\"{}\"", exe.to_string_lossy())
+    };
+    let out = Command::new("reg")
+        .args(["add", key, "/v", "NoteCatcher", "/t", "REG_SZ", "/d", &value, "/f"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).to_string());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn apply_os_autostart(_enabled: bool, _start_minimized: bool) -> Result<(), String> {
+    Ok(())
+}
+
+#[tauri::command]
+fn desktop_get_prefs(state: State<'_, AppState>) -> Result<DesktopPrefs, String> {
+    let prefs = state.desktop_prefs.lock().map_err(|e| e.to_string())?;
+    Ok(prefs.clone())
+}
+
+#[tauri::command]
+fn desktop_set_prefs(
+    state: State<'_, AppState>,
+    minimize_to_tray: bool,
+    autostart: bool,
+    start_minimized: bool,
+) -> Result<DesktopPrefs, String> {
+    let updated = DesktopPrefs {
+        supported: cfg!(desktop),
+        minimize_to_tray,
+        autostart,
+        start_minimized,
+    };
+    apply_os_autostart(updated.autostart, updated.start_minimized)?;
+    save_desktop_prefs(&state.app_data_dir, &updated)?;
+    let mut guard = state.desktop_prefs.lock().map_err(|e| e.to_string())?;
+    *guard = updated.clone();
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -277,105 +402,6 @@ async fn native_http_request(req: NativeHttpRequest) -> Result<NativeHttpRespons
         headers: out_headers,
         body_base64,
     })
-}
-
-/// Starts a one-shot loopback HTTP server on 127.0.0.1 for Google OAuth 2.0 PKCE redirect (desktop).
-#[tauri::command]
-async fn oauth_start_loopback() -> Result<u16, String> {
-    #[cfg(desktop)]
-    {
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        drop(listener);
-        Ok(port)
-    }
-    #[cfg(not(desktop))]
-    {
-        Err("Loopback OAuth server is only available on desktop".to_string())
-    }
-}
-
-#[tauri::command]
-async fn oauth_wait_for_callback(port: u16) -> Result<OAuthCallbackResult, String> {
-    #[cfg(desktop)]
-    {
-        tauri::async_runtime::spawn_blocking(move || {
-            let addr = format!("127.0.0.1:{}", port);
-            let listener = TcpListener::bind(&addr).map_err(|e| e.to_string())?;
-            let (mut stream, _) = listener.accept().map_err(|e| e.to_string())?;
-
-            let mut reader = BufReader::new(&stream);
-            let mut request_line = String::new();
-            reader.read_line(&mut request_line).map_err(|e| e.to_string())?;
-
-            let target = request_line.split_whitespace().nth(1).unwrap_or("/");
-            let query = target.split('?').nth(1).unwrap_or("");
-
-            let mut code: Option<String> = None;
-            let mut state: Option<String> = None;
-            let mut error: Option<String> = None;
-
-            for pair in query.split('&') {
-                if let Some((k, v)) = pair.split_once('=') {
-                    let decoded = percent_decode(v);
-                    match k {
-                        "code" => code = Some(decoded),
-                        "state" => state = Some(decoded),
-                        "error" => error = Some(decoded),
-                        _ => {}
-                    }
-                }
-            }
-
-            let html = "<!doctype html><html><body style='font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div style='text-align:center'><h2>Authentication complete</h2><p>You can close this tab and return to NoteCatcher.</p></div></body></html>";
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                html.len(),
-                html
-            );
-            let _ = stream.write_all(response.as_bytes());
-            let _ = stream.flush();
-
-            Ok(OAuthCallbackResult {
-                code,
-                state,
-                error,
-                redirect_uri: format!("http://127.0.0.1:{}/callback", port),
-            })
-        })
-        .await
-        .map_err(|e| e.to_string())?
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = port;
-        Err("Loopback OAuth wait is only available on desktop".to_string())
-    }
-}
-
-#[cfg(desktop)]
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
-                    out.push(val);
-                    i += 3;
-                    continue;
-                }
-            }
-        } else if bytes[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).to_string()
 }
 
 #[cfg(desktop)]
@@ -538,18 +564,94 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| vault_dir.join(".notecatcher"));
             let bridge_token = load_or_create_token(&app_data);
+            let desktop_prefs = load_desktop_prefs(&app_data);
 
             app.manage(AppState {
                 vault_dir: Mutex::new(vault_dir),
                 bridge_token,
+                app_data_dir: app_data,
+                desktop_prefs: Mutex::new(desktop_prefs.clone()),
             });
 
             #[cfg(desktop)]
-            start_clipper_bridge(handle.clone());
+            {
+                start_clipper_bridge(handle.clone());
+
+                let show_item = MenuItem::with_id(handle, "show", "Open NoteCatcher", true, None::<&str>)?;
+                let quit_item = MenuItem::with_id(handle, "quit", "Quit", true, None::<&str>)?;
+                let tray_menu = Menu::with_items(handle, &[&show_item, &quit_item])?;
+
+                let mut tray_builder = TrayIconBuilder::with_id("notecatcher-tray")
+                    .menu(&tray_menu)
+                    .tooltip("NoteCatcher")
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "show" => {
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.unminimize();
+                                let _ = win.set_focus();
+                            }
+                        }
+                        "quit" => {
+                            app.exit(0);
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            let app = tray.app_handle();
+                            if let Some(win) = app.get_webview_window("main") {
+                                if win.is_visible().unwrap_or(false) {
+                                    let _ = win.hide();
+                                } else {
+                                    let _ = win.show();
+                                    let _ = win.unminimize();
+                                    let _ = win.set_focus();
+                                }
+                            }
+                        }
+                    });
+
+                if let Some(icon) = handle.default_window_icon().cloned() {
+                    tray_builder = tray_builder.icon(icon);
+                }
+                let _ = tray_builder.build(handle);
+
+                let launch_minimized =
+                    std::env::args().any(|a| a == "--minimized") || desktop_prefs.start_minimized;
+                if launch_minimized {
+                    if let Some(win) = handle.get_webview_window("main") {
+                        let _ = win.hide();
+                    }
+                }
+            }
 
             Ok(())
         })
+        .on_window_event(|window, event| {
+            #[cfg(desktop)]
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<AppState>();
+                let should_minimize = state
+                    .desktop_prefs
+                    .lock()
+                    .map(|p| p.minimize_to_tray)
+                    .unwrap_or(false);
+                if should_minimize {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
+            desktop_get_prefs,
+            desktop_set_prefs,
             vault_get_info,
             vault_set_dir,
             vault_read_text,
@@ -558,9 +660,7 @@ pub fn run() {
             vault_write_asset_base64,
             vault_read_asset_base64,
             vault_save_exported_file,
-            native_http_request,
-            oauth_start_loopback,
-            oauth_wait_for_callback
+            native_http_request
         ])
         .run(tauri::generate_context!())
         .expect("error while running NoteCatcher");

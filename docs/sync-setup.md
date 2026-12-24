@@ -1,48 +1,34 @@
-# Encrypted Sync Setup (No MFA Required)
+# Dropbox Encrypted Sync Setup (Joplin-Style Web Authorization)
 
-NoteCatcher encrypts **all note contents, titles, folder names, and images** locally with **PBKDF2-HMAC-SHA256 (600,000 iterations) + AES-256-GCM** before anything leaves your device. Only opaque `.enc` files and `vault-header.json` are stored remotely.
+NoteCatcher syncs end-to-end encrypted notes, folders, and images across **Linux, Windows, Android, Chrome, and Firefox** using **Dropbox** (free 2 GB account, isolated inside `/Apps/NoteCatcher/`).
 
-You can choose any of **3 sync backends** in **Settings -> Encrypted Cloud Sync** (both in the Linux/Windows/Android app and in the Firefox/Chrome extension):
-
----
-
-## Option 1: WebDAV (Recommended — Zero MFA, Zero Developer Console)
-
-Works with any standard WebDAV service — including free tiers and self-hosted servers:
-- **Nextcloud** (self-hosted or free providers such as Disroot / Tab.digital / Woelkli):
-  - URL: `https://<your-nextcloud>/remote.php/dav/files/<username>`
-  - Username & Password (or Nextcloud App Password)
-- **Koofr** (free 10 GB plan):
-  - URL: `https://app.koofr.net/dav/Koofr`
-  - Username (email) & Koofr App Password
-- **Infomaniak kDrive / pCloud / Home NAS (Synology, TrueNAS, rclone serve webdav)**:
-  - Use your provider's standard WebDAV endpoint URL, username, and password.
-
-### Setup Steps
-1. Open **Settings -> Encrypted Cloud Sync -> WebDAV (No MFA)**.
-2. Enter your **WebDAV Server URL**, **Username**, and **Password**.
-3. Enter your **Master Password** (min. 8 characters) and click **Unlock / Create**.
-4. Repeat on your other devices (Linux, Windows, Android, or browser extension) using the same WebDAV credentials and Master Password.
+All content is encrypted locally with **PBKDF2-HMAC-SHA256 (600,000 iterations) + AES-256-GCM** before leaving your device.
 
 ---
 
-## Option 2: Private GitHub Repository (Free Unlimited Storage)
-
-Uses a private repository on GitHub to store your encrypted `.enc` vault blobs.
-
-### Setup Steps
-1. Create a new **Private** repository on GitHub (e.g. `nightranger73/notecatcher-vault`), initialized with a README (or default `main` branch).
-2. Create a **Fine-grained Personal Access Token** at GitHub **Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens**:
-   - Repository access: **Only select repositories** -> pick your `notecatcher-vault` repo.
-   - Repository permissions: **Contents -> Read and write**.
-3. In NoteCatcher **Settings -> Encrypted Cloud Sync -> GitHub Repo**, enter:
-   - Private Repository: `your-username/notecatcher-vault`
-   - Branch: `main`
-   - Personal Access Token: `github_pat_...`
-4. Enter your **Master Password** and click **Unlock / Create**.
+## For End Users (Zero Technical Setup)
+1. Open **NoteCatcher -> Settings -> Dropbox Sync**.
+2. Click **Connect to Dropbox** — your browser opens Dropbox's authorization page.
+3. Click **Allow**, copy the authorization code displayed by Dropbox, paste it into NoteCatcher, and click **Confirm**.
+4. Enter your **Master Password** (min. 8 characters) and click **Unlock / Create**.
+5. Repeat on your smartphone or other PC with the same Dropbox account and Master Password — your notes and images stay encrypted and synced everywhere!
 
 ---
 
-## Option 3: Google Drive (Optional OAuth 2.0 PKCE)
+## For the Maintainer / Self-Hosters (One-Time App Key Setup — 30 Seconds)
+To distribute releases where end users never have to enter an App Key:
 
-If you prefer Google Drive and already have a Google Cloud OAuth Client ID, see [google-drive-setup.md](./google-drive-setup.md).
+1. Open [Dropbox App Console](https://www.dropbox.com/developers/apps/create).
+2. Choose:
+   - **Choose an API**: `Scoped access`
+   - **Choose the type of access**: `App folder` (isolates NoteCatcher to `/Apps/NoteCatcher/`)
+   - **Name your app**: `NoteCatcher` (or any unique name)
+3. Open the **Permissions** tab and check:
+   - `files.metadata.read`
+   - `files.content.read`
+   - `files.content.write`
+   - Click **Submit**.
+4. Open the **Settings** tab and copy the **App key** *(public PKCE client ID — no App secret is needed!)*.
+5. Add that App key as a GitHub repository secret named **`DROPBOX_APP_KEY`** (Settings -> Secrets and variables -> Actions).
+   - GitHub Actions automatically injects `VITE_DROPBOX_APP_KEY` into Linux, Windows, Android, Chrome, and Firefox release builds!
+   - For local builds, pass `VITE_DROPBOX_APP_KEY=<your_app_key>` (or paste it once in Settings -> *Custom App Key*).

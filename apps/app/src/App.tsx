@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Cloud,
-  Columns2,
-  Eye,
   ExternalLink,
-  FileCode2,
   Menu,
+  Pencil,
   Printer,
   RefreshCw,
   Settings,
@@ -28,15 +26,13 @@ import {
 } from '@notecatcher/core';
 import { base64ToBytes } from '@notecatcher/crypto';
 import { isTauriRuntime, LocalVaultStorage, type BridgeInfo } from './lib/vaultStorage.ts';
-import { DriveSyncController } from './lib/driveSyncController.ts';
+import { CloudSyncController } from './lib/cloudSyncController.ts';
 import { exportNotesToPdf } from './lib/pdfExport.ts';
 import { useI18n } from './lib/i18n.tsx';
 import { TreeSidebar } from './components/TreeSidebar.tsx';
 import { MarkdownEditor } from './components/MarkdownEditor.tsx';
 import { MarkdownPreview } from './components/MarkdownPreview.tsx';
-import { SettingsModal } from './components/SettingsModal.tsx';
-
-type ViewMode = 'edit' | 'split' | 'preview';
+import { SettingsModal, type DesktopPrefs } from './components/SettingsModal.tsx';
 
 interface ClipReceivedPayload {
   title: string;
@@ -54,25 +50,30 @@ export function App() {
   const tPdf = catalog.pdf;
 
   const storageRef = useRef<LocalVaultStorage>(new LocalVaultStorage());
-  const syncRef = useRef<DriveSyncController>(new DriveSyncController());
+  const syncRef = useRef<CloudSyncController>(new CloudSyncController());
   const [tree, setTree] = useState<VaultTreeState>(() => createEmptyTree());
   const [notesCache, setNotesCache] = useState<Record<NodeId, NoteDocument>>({});
   const [selectedNoteId, setSelectedNoteId] = useState<NodeId | null>(null);
-  const [viewMode, setViewMode] = useState<ViewMode>(() =>
-    typeof window !== 'undefined' && window.innerWidth < 900 ? 'edit' : 'split',
-  );
+  const [editMode, setEditMode] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
   );
   const [searchQuery, setSearchQuery] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [bridgeInfo, setBridgeInfo] = useState<BridgeInfo | null>(null);
+  const [desktopPrefs, setDesktopPrefs] = useState<DesktopPrefs>({
+    supported: false,
+    minimizeToTray: true,
+    autostart: false,
+    startMinimized: false,
+  });
   const [toast, setToast] = useState<string | null>(null);
   const [tagInput, setTagInput] = useState('');
 
-  // Encrypted multi-provider sync state (WebDAV / GitHub / Google Drive)
-  const [syncConfig, setSyncConfig] = useState(() => syncRef.current.getConfig());
-  const [isSignedInGoogle, setIsSignedInGoogle] = useState(() => syncRef.current.isSignedInGoogle());
+  // Encrypted Dropbox Sync state
+  const [customAppKey, setCustomAppKey] = useState(() => syncRef.current.getCustomAppKey());
+  const [isAuthorized, setIsAuthorized] = useState(() => syncRef.current.isAuthorized());
+  const [isAwaitingCode, setIsAwaitingCode] = useState(false);
   const [isUnlocked, setIsUnlocked] = useState(() => syncRef.current.isUnlocked());
   const [syncBusy, setSyncBusy] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(() =>
@@ -80,9 +81,8 @@ export function App() {
   );
   const [customSyncStatus, setCustomSyncStatus] = useState<string | null>(null);
 
-  const isReadyToUnlock = syncRef.current.isReadyToUnlock();
   const syncStatus =
-    customSyncStatus ?? (isReadyToUnlock ? tSettings.statusConnectedLocked : tSettings.statusLocal);
+    customSyncStatus ?? (isAuthorized ? tSettings.statusConnectedLocked : tSettings.statusLocal);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -106,6 +106,15 @@ export function App() {
     }
     const info = await storage.getBridgeInfo();
     setBridgeInfo(info);
+    if (isTauriRuntime()) {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const prefs = await invoke<DesktopPrefs>('desktop_get_prefs');
+        setDesktopPrefs(prefs);
+      } catch {
+        // Ignore on unsupported mobile targets
+      }
+    }
   }, []);
 
   useEffect(() => {
@@ -235,6 +244,7 @@ export function App() {
     setTree(nextTree);
     setNotesCache((prev) => ({ ...prev, [note.id]: doc }));
     setSelectedNoteId(note.id);
+    setEditMode(true);
     await storageRef.current.writeNote(nextTree, doc);
     await storageRef.current.saveTree(nextTree);
   };
@@ -398,6 +408,52 @@ export function App() {
     await storageRef.current.saveTree(nextTree);
   };
 
+  const handleSyncNow = async () => {
+    setSyncBusy(true);
+    setCustomSyncStatus(tSettings.statusSyncing);
+    try {
+      const { report } = await syncRef.current.syncNow(storageRef.current);
+      setLastSyncedAt(report.syncedAt);
+      await loadVault();
+      const conflictNote =
+        report.conflicts.length > 0
+          ? fmt(tSettings.statusConflictsSuffix, { count: report.conflicts.length })
+          : '';
+      setCustomSyncStatus(
+        fmt(tSettings.statusSyncedFull, {
+          downNotes: report.downloadedNotes,
+          upNotes: report.uploadedNotes,
+          downAssets: report.downloadedAssets,
+          upAssets: report.uploadedAssets,
+        }) + conflictNote,
+      );
+      showToast(tSettings.toastSyncComplete);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : tSettings.errSync;
+      setCustomSyncStatus(msg);
+      showToast(msg);
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleUpdateDesktopPrefs = async (patch: Partial<DesktopPrefs>) => {
+    const next = { ...desktopPrefs, ...patch };
+    setDesktopPrefs(next);
+    if (!isTauriRuntime()) return;
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const saved = await invoke<DesktopPrefs>('desktop_set_prefs', {
+        minimizeToTray: next.minimizeToTray,
+        autostart: next.autostart,
+        startMinimized: next.startMinimized,
+      });
+      setDesktopPrefs(saved);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update desktop preferences');
+    }
+  };
+
   const handlePickVaultDir = async () => {
     if (!isTauriRuntime()) {
       showToast(tApp.vaultDirDesktopOnly);
@@ -425,78 +481,71 @@ export function App() {
   return (
     <div className="flex flex-col h-full bg-slate-950 text-slate-100">
       {/* Top Bar */}
-      <header className="h-12 px-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <header className="h-14 px-4 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
           <button
             onClick={() => setSidebarOpen((v) => !v)}
-            className="p-1.5 rounded-md hover:bg-slate-800 text-slate-300"
+            className="p-2 rounded-md hover:bg-slate-800 text-slate-300"
             title={tApp.toggleTree}
           >
-            <Menu className="w-4 h-4" />
+            <Menu className="w-5 h-5" />
           </button>
-          <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded-md bg-gradient-to-br from-indigo-500 to-sky-500 flex items-center justify-center text-xs font-bold text-white shadow">
+          <div className="flex items-center gap-2.5">
+            <div className="w-7 h-7 rounded-md bg-gradient-to-br from-indigo-500 to-sky-500 flex items-center justify-center text-sm font-bold text-white shadow">
               N
             </div>
-            <span className="font-semibold text-sm tracking-tight hidden sm:inline">{tApp.name}</span>
-            <span className="text-[11px] text-slate-500 hidden md:inline">
+            <span className="font-semibold text-base tracking-tight hidden sm:inline">{tApp.name}</span>
+            <span className="text-sm text-slate-400 hidden md:inline">
               {fmt(tApp.notesCount, { count: noteCount })}
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {/* View mode switcher */}
-          <div className="flex items-center bg-slate-950 border border-slate-800 rounded-md p-0.5">
-            <button
-              onClick={() => setViewMode('edit')}
-              title={tApp.modeEdit}
-              className={`px-2 py-1 rounded text-xs flex items-center gap-1 ${
-                viewMode === 'edit' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <FileCode2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{tApp.modeEdit}</span>
-            </button>
-            <button
-              onClick={() => setViewMode('split')}
-              title={tApp.modeSplit}
-              className={`px-2 py-1 rounded text-xs hidden md:flex items-center gap-1 ${
-                viewMode === 'split' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <Columns2 className="w-3.5 h-3.5" />
-              <span>{tApp.modeSplit}</span>
-            </button>
-            <button
-              onClick={() => setViewMode('preview')}
-              title={tApp.modePreview}
-              className={`px-2 py-1 rounded text-xs flex items-center gap-1 ${
-                viewMode === 'preview' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <Eye className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{tApp.modePreview}</span>
-            </button>
-          </div>
+        <div className="flex items-center gap-2">
+          {/* Edit Mode toggle: Preview only (OFF) vs Split View Markdown + Preview (ON) */}
+          <button
+            disabled={!activeNote}
+            onClick={() => setEditMode((v) => !v)}
+            title={tApp.editModeTitle}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-md text-sm font-medium transition-colors disabled:opacity-40 ${
+              editMode
+                ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+            }`}
+          >
+            <Pencil className="w-4 h-4" />
+            <span>{tApp.editMode}</span>
+          </button>
 
           <button
             disabled={!activeNote}
             onClick={() => void handleExportCurrentPdf()}
             title={tApp.exportPdfTitle}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs text-slate-200"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-sm text-slate-200"
           >
-            <Printer className="w-3.5 h-3.5 text-emerald-400" />
+            <Printer className="w-4 h-4 text-emerald-400" />
             <span className="hidden sm:inline">{tApp.exportPdf}</span>
           </button>
+
+          {isUnlocked && (
+            <button
+              disabled={syncBusy}
+              onClick={() => void handleSyncNow()}
+              title={tSettings.syncNow}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm text-white"
+            >
+              <RefreshCw className={`w-4 h-4 ${syncBusy ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">{tSettings.syncNow}</span>
+            </button>
+          )}
 
           <button
             onClick={() => setSettingsOpen(true)}
             title={tApp.settingsTitle}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-xs text-slate-200"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-sm text-slate-200"
           >
-            <Cloud className="w-3.5 h-3.5 text-indigo-400" />
-            <Settings className="w-3.5 h-3.5" />
+            <Cloud className={`w-4 h-4 ${isUnlocked ? 'text-emerald-400' : 'text-indigo-400'}`} />
+            <Settings className="w-4 h-4" />
           </button>
         </div>
       </header>
@@ -529,23 +578,23 @@ export function App() {
           {activeNote ? (
             <>
               {/* Note Metadata Header */}
-              <div className="px-4 py-2.5 bg-slate-900/60 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="px-5 py-3 bg-slate-900/60 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
                 <input
                   type="text"
                   value={activeNote.meta.title}
                   onChange={(e) => void handleRenameNode(activeNote.meta.id, e.target.value)}
-                  className="bg-transparent text-base font-semibold text-white outline-none flex-1 min-w-[200px]"
+                  className="bg-transparent text-xl font-bold text-white outline-none flex-1 min-w-[200px]"
                   placeholder={tApp.titlePlaceholder}
                 />
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
                   {activeNote.meta.sourceUrl && (
                     <a
                       href={activeNote.meta.sourceUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 hover:bg-sky-500/25"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-500/15 text-sky-300 hover:bg-sky-500/25"
                     >
-                      <ExternalLink className="w-3 h-3" /> {tApp.sourceLink}
+                      <ExternalLink className="w-3.5 h-3.5" /> {tApp.sourceLink}
                     </a>
                   )}
                   {activeNote.meta.tags.map((tag) => (
@@ -553,27 +602,27 @@ export function App() {
                       key={tag}
                       title={tApp.removeTagTitle}
                       onClick={() => void handleRemoveTag(tag)}
-                      className="px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 hover:bg-red-500/25 hover:text-red-200"
+                      className="px-2.5 py-1 rounded-full bg-indigo-500/20 text-indigo-300 hover:bg-red-500/25 hover:text-red-200"
                     >
                       #{tag}
                     </button>
                   ))}
                   <form onSubmit={handleAddTag} className="inline-flex items-center">
-                    <Tag className="w-3 h-3 text-slate-500 mr-1" />
+                    <Tag className="w-3.5 h-3.5 text-slate-500 mr-1" />
                     <input
                       value={tagInput}
                       onChange={(e) => setTagInput(e.target.value)}
                       placeholder={tApp.addTagPlaceholder}
-                      className="w-16 focus:w-24 transition-all bg-slate-950 border border-slate-800 rounded px-1.5 py-0.5 text-[11px] text-slate-300 outline-none"
+                      className="w-20 focus:w-28 transition-all bg-slate-950 border border-slate-800 rounded px-2 py-1 text-sm text-slate-300 outline-none"
                     />
                   </form>
                 </div>
               </div>
 
-              {/* Editor / Preview Area */}
-              <div className="flex-1 flex min-h-0">
-                {(viewMode === 'edit' || viewMode === 'split') && (
-                  <div className={`${viewMode === 'split' ? 'w-1/2 border-r border-slate-800' : 'w-full'} h-full min-w-0`}>
+              {/* Content Area: Preview only by default; Split View (Editor + Preview) when Edit Mode is active */}
+              <div className="flex-1 flex flex-col md:flex-row min-h-0">
+                {editMode && (
+                  <div className="w-full md:w-1/2 h-1/2 md:h-full border-b md:border-b-0 md:border-r border-slate-800 min-w-0 min-h-0">
                     <MarkdownEditor
                       value={activeNote.body}
                       onChange={handleBodyChange}
@@ -581,19 +630,17 @@ export function App() {
                     />
                   </div>
                 )}
-                {(viewMode === 'preview' || viewMode === 'split') && (
-                  <div className={`${viewMode === 'split' ? 'w-1/2' : 'w-full'} h-full min-w-0`}>
-                    <MarkdownPreview markdown={activeNote.body} resolveAssetUrl={resolveAssetUrl} />
-                  </div>
-                )}
+                <div className={`${editMode ? 'w-full md:w-1/2 h-1/2 md:h-full' : 'w-full h-full'} min-w-0 min-h-0`}>
+                  <MarkdownPreview markdown={activeNote.body} resolveAssetUrl={resolveAssetUrl} />
+                </div>
               </div>
             </>
           ) : (
-            <div className="flex-1 flex flex-col items-center justify-center text-slate-500 gap-3 p-6">
-              <p className="text-sm">{tApp.emptyState}</p>
+            <div className="flex-1 flex flex-col items-center justify-center text-slate-400 gap-4 p-6">
+              <p className="text-base">{tApp.emptyState}</p>
               <button
                 onClick={() => void handleCreateNote(null)}
-                className="px-4 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+                className="px-5 py-2.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white"
               >
                 {tApp.createFirstNote}
               </button>
@@ -607,42 +654,51 @@ export function App() {
         onClose={() => setSettingsOpen(false)}
         bridgeInfo={bridgeInfo}
         onPickVaultDir={handlePickVaultDir}
+        desktopPrefs={desktopPrefs}
+        onUpdateDesktopPrefs={handleUpdateDesktopPrefs}
         sync={{
-          config: syncConfig,
-          onConfigChange: (patch) => {
-            const next = syncRef.current.updateConfig(patch);
-            setSyncConfig(next);
-            if (patch.provider && patch.provider !== syncConfig.provider) {
-              setIsUnlocked(false);
-              setCustomSyncStatus(null);
-            }
+          hasBuiltInAppKey: syncRef.current.hasBuiltInAppKey(),
+          customAppKey,
+          effectiveAppKey: syncRef.current.getAppKey(),
+          onCustomAppKeyChange: (val) => {
+            syncRef.current.setCustomAppKey(val);
+            setCustomAppKey(val);
           },
-          isReadyToUnlock,
-          isSignedInGoogle,
+          isAuthorized,
+          isAwaitingCode,
           isUnlocked,
           syncStatus,
           lastSyncedAt,
           syncBusy,
-          onSignInGoogle: async () => {
-            setSyncBusy(true);
-            setCustomSyncStatus(tSettings.statusAuthenticating);
+          onBeginDropboxAuth: async () => {
             try {
-              await syncRef.current.signInWithGoogle(syncConfig.googleClientId);
-              setIsSignedInGoogle(true);
-              setCustomSyncStatus(tSettings.statusConnectedPrompt);
-              showToast(tSettings.toastAuthComplete);
+              await syncRef.current.beginAuthorization();
+              setIsAwaitingCode(true);
+              setCustomSyncStatus(tSettings.statusAwaitingCode);
             } catch (err) {
-              const msg = err instanceof Error ? err.message : tSettings.errOAuth;
+              const msg = err instanceof Error ? err.message : tSettings.dropboxAuthError;
               setCustomSyncStatus(msg);
               showToast(msg);
+            }
+          },
+          onCompleteDropboxAuth: async (code) => {
+            setSyncBusy(true);
+            try {
+              await syncRef.current.completeAuthorization(code);
+              setIsAuthorized(true);
+              setIsAwaitingCode(false);
+              setCustomSyncStatus(tSettings.statusConnectedLocked);
+              showToast(tSettings.dropboxAuthorizedMsg);
             } finally {
               setSyncBusy(false);
             }
           },
-          onSignOutGoogle: () => {
-            syncRef.current.signOut();
-            setIsSignedInGoogle(false);
+          onDisconnect: () => {
+            syncRef.current.disconnect();
+            setIsAuthorized(false);
+            setIsAwaitingCode(false);
             setIsUnlocked(false);
+            setLastSyncedAt(null);
             setCustomSyncStatus(tSettings.statusDisconnected);
           },
           onUnlockOrCreateVault: async (password) => {
@@ -674,40 +730,13 @@ export function App() {
               setSyncBusy(false);
             }
           },
-          onSyncNow: async () => {
-            setSyncBusy(true);
-            setCustomSyncStatus(tSettings.statusSyncing);
-            try {
-              const { report } = await syncRef.current.syncNow(storageRef.current);
-              setLastSyncedAt(report.syncedAt);
-              await loadVault();
-              const conflictNote =
-                report.conflicts.length > 0
-                  ? fmt(tSettings.statusConflictsSuffix, { count: report.conflicts.length })
-                  : '';
-              setCustomSyncStatus(
-                fmt(tSettings.statusSyncedFull, {
-                  downNotes: report.downloadedNotes,
-                  upNotes: report.uploadedNotes,
-                  downAssets: report.downloadedAssets,
-                  upAssets: report.uploadedAssets,
-                }) + conflictNote,
-              );
-              showToast(tSettings.toastSyncComplete);
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : tSettings.errSync;
-              setCustomSyncStatus(msg);
-              showToast(msg);
-            } finally {
-              setSyncBusy(false);
-            }
-          },
+          onSyncNow: handleSyncNow,
         }}
       />
 
       {toast && (
-        <div className="fixed bottom-4 right-4 z-50 bg-slate-800 border border-indigo-500/40 text-slate-100 text-xs px-4 py-2.5 rounded-lg shadow-xl flex items-center gap-2">
-          <RefreshCw className="w-3.5 h-3.5 text-indigo-400" />
+        <div className="fixed bottom-4 right-4 z-50 bg-slate-800 border border-indigo-500/40 text-slate-100 text-sm px-4 py-3 rounded-lg shadow-xl flex items-center gap-2.5">
+          <RefreshCw className="w-4 h-4 text-indigo-400" />
           <span>{toast}</span>
         </div>
       )}

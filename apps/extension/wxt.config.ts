@@ -5,9 +5,9 @@ export default defineConfig({
   manifest: {
     name: 'NoteCatcher Web Clipper',
     description:
-      'Capture full web pages or selections as formatted Markdown with images into NoteCatcher (local app or E2EE Google Drive).',
+      'Capture full web pages or selections as formatted Markdown with images into NoteCatcher (local app or encrypted cloud sync).',
     version: '0.1.0',
-    permissions: ['activeTab', 'scripting', 'storage', 'identity'],
+    permissions: ['activeTab', 'scripting', 'storage'],
     host_permissions: ['<all_urls>'],
     icons: {
       16: 'icon/16.png',

@@ -23,7 +23,7 @@
     "@notecatcher/core": "workspace:*",
     "@notecatcher/crypto": "workspace:*",
     "@notecatcher/i18n": "workspace:*",
-    "@notecatcher/sync-gdrive": "workspace:*",
+    "@notecatcher/sync": "workspace:*",
     "@tauri-apps/api": "^2.2.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
     "@tauri-apps/plugin-opener": "^2.2.6",

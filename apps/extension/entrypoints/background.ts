@@ -7,32 +7,23 @@ import {
 import { decodeDataUri, rewriteMarkdownImageUrls } from '@notecatcher/clipper-core';
 import { base64ToBytes, bytesToBase64 } from '@notecatcher/crypto';
 import {
-  EncryptedDriveSyncEngine,
-  GitHubRepoTransport,
-  GoogleDriveApiTransport,
-  WebDavTransport,
-  buildGoogleAuthUrl,
-  exchangeCodeForTokens,
-  generateOAuthState,
-  generatePkcePair,
-  refreshAccessToken,
-  type DriveTransport,
-  type OAuthTokens,
-} from '@notecatcher/sync-gdrive';
+  DropboxVaultTransport,
+  EncryptedCloudSyncEngine,
+  exchangeDropboxAuthCode,
+  refreshDropboxAccessToken,
+  startDropboxPkceAuth,
+  type DropboxTokens,
+} from '@notecatcher/sync';
+
+const BUILTIN_DROPBOX_APP_KEY =
+  (import.meta.env.VITE_DROPBOX_APP_KEY as string | undefined)?.trim() ?? '';
 
 export interface ExtensionSettings {
   locale: 'en' | 'it' | 'fr' | 'de' | 'es' | 'pt' | 'zh' | 'ko';
   bridgePort: number;
   bridgeToken: string;
   deliveryMode: 'auto' | 'local' | 'cloud';
-  cloudProvider: 'webdav' | 'github' | 'gdrive';
-  webdavUrl: string;
-  webdavUsername: string;
-  webdavPassword: string;
-  githubRepo: string;
-  githubBranch: string;
-  githubToken: string;
-  googleClientId: string;
+  dropboxAppKey: string;
   masterPassword: string;
 }
 
@@ -41,40 +32,50 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   bridgePort: 41923,
   bridgeToken: '',
   deliveryMode: 'auto',
-  cloudProvider: 'webdav',
-  webdavUrl: '',
-  webdavUsername: '',
-  webdavPassword: '',
-  githubRepo: '',
-  githubBranch: 'main',
-  githubToken: '',
-  googleClientId: '',
+  dropboxAppKey: '',
   masterPassword: '',
 };
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+function effectiveAppKey(settings: ExtensionSettings): string {
+  return settings.dropboxAppKey.trim() || BUILTIN_DROPBOX_APP_KEY;
+}
 
 async function getSettings(): Promise<ExtensionSettings> {
   const res = await browser.storage.local.get('settings');
   return { ...DEFAULT_SETTINGS, ...(res.settings as Partial<ExtensionSettings> | undefined) };
 }
 
-async function getStoredTokens(): Promise<OAuthTokens | null> {
-  const res = await browser.storage.local.get('gdriveTokens');
-  return (res.gdriveTokens as OAuthTokens | undefined) ?? null;
+async function getStoredTokens(): Promise<DropboxTokens | null> {
+  const res = await browser.storage.local.get('dropboxTokens');
+  return (res.dropboxTokens as DropboxTokens | undefined) ?? null;
 }
 
 async function getValidAccessToken(settings: ExtensionSettings): Promise<string> {
   const tokens = await getStoredTokens();
-  if (!tokens) throw new Error('Not connected to Google Drive');
+  if (!tokens?.refreshToken) throw new Error('Not connected to Dropbox');
   if (Date.now() < tokens.expiresAt) return tokens.accessToken;
-  if (!tokens.refreshToken) throw new Error('Google session expired: please sign in again in settings');
-  const refreshed = await refreshAccessToken({
-    clientId: settings.googleClientId,
+
+  const refreshed = await refreshDropboxAccessToken({
+    appKey: effectiveAppKey(settings),
     refreshToken: tokens.refreshToken,
   });
-  await browser.storage.local.set({ gdriveTokens: refreshed });
+  await browser.storage.local.set({ dropboxTokens: refreshed });
   return refreshed.accessToken;
+}
+
+async function isDropboxReady(settings: ExtensionSettings): Promise<boolean> {
+  const tokens = await getStoredTokens();
+  return Boolean(tokens?.refreshToken && settings.masterPassword);
+}
+
+function createDropboxEngine(settings: ExtensionSettings): EncryptedCloudSyncEngine {
+  return new EncryptedCloudSyncEngine(
+    new DropboxVaultTransport({
+      getAccessToken: () => getValidAccessToken(settings),
+    }),
+  );
 }
 
 async function isDesktopBridgeAlive(port: number): Promise<boolean> {
@@ -94,7 +95,13 @@ function extractMarkdownImageUrls(markdown: string): string[] {
   const regex = /!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
   for (const match of markdown.matchAll(regex)) {
     const u = match[1]?.trim();
-    if (u && (u.startsWith('http://') || u.startsWith('https://') || u.startsWith('data:') || u.startsWith('blob:'))) {
+    if (
+      u &&
+      (u.startsWith('http://') ||
+        u.startsWith('https://') ||
+        u.startsWith('data:') ||
+        u.startsWith('blob:'))
+    ) {
       urls.add(u);
     }
   }
@@ -113,7 +120,6 @@ async function downloadSingleImage(
     return { bytes: decoded.bytes, mimeType: sniffed };
   }
 
-  // 1. Try background fetch without credentials first (avoids Chrome CORS failure on wildcard CDNs)
   if (url.startsWith('http://') || url.startsWith('https://')) {
     for (const creds of ['omit', 'include'] as const) {
       try {
@@ -132,7 +138,6 @@ async function downloadSingleImage(
     }
   }
 
-  // 2. Fallback: ask the active page's content script to fetch with exact Referer / session / blob access
   if (typeof tabId === 'number') {
     try {
       const tabRes = (await browser.tabs.sendMessage(tabId, {
@@ -147,7 +152,7 @@ async function downloadSingleImage(
         }
       }
     } catch {
-      // Tab may have navigated away or restricted
+      // Tab restricted or navigated away
     }
   }
 
@@ -185,41 +190,11 @@ async function fetchImageAssets(
         });
       }
     } catch {
-      // Skip unreachable images gracefully without failing the clip
+      // Skip unreachable images gracefully
     }
   }
 
   return { urlMap, assets: Array.from(assetsByFilename.values()) };
-}
-
-async function isCloudConfigured(settings: ExtensionSettings): Promise<boolean> {
-  if (!settings.masterPassword) return false;
-  if (settings.cloudProvider === 'webdav') {
-    return Boolean(settings.webdavUrl.trim() && settings.webdavUsername.trim() && settings.webdavPassword);
-  }
-  if (settings.cloudProvider === 'github') {
-    return Boolean(settings.githubRepo.trim() && settings.githubToken.trim());
-  }
-  const tokens = await getStoredTokens();
-  return Boolean(settings.googleClientId.trim() && tokens?.accessToken);
-}
-
-function createCloudTransport(settings: ExtensionSettings): DriveTransport {
-  if (settings.cloudProvider === 'webdav') {
-    return new WebDavTransport({
-      baseUrl: settings.webdavUrl,
-      username: settings.webdavUsername,
-      password: settings.webdavPassword,
-    });
-  }
-  if (settings.cloudProvider === 'github') {
-    return new GitHubRepoTransport({
-      repo: settings.githubRepo,
-      branch: settings.githubBranch || 'main',
-      token: settings.githubToken,
-    });
-  }
-  return new GoogleDriveApiTransport(() => getValidAccessToken(settings));
 }
 
 async function listFoldersFromSources(
@@ -236,15 +211,14 @@ async function listFoldersFromSources(
     }
   }
 
-  if (!tree && (await isCloudConfigured(settings))) {
+  if (!tree && (await isDropboxReady(settings))) {
     try {
-      const transport = createCloudTransport(settings);
-      const engine = new EncryptedDriveSyncEngine(transport);
-      const { folderId, session } = await engine.initOrUnlockRemoteVault(settings.masterPassword);
-      const fetched = await engine.fetchRemoteTree(session, folderId);
+      const engine = createDropboxEngine(settings);
+      const { vaultRoot, session } = await engine.initOrUnlockRemoteVault(settings.masterPassword);
+      const fetched = await engine.fetchRemoteTree(session, vaultRoot);
       tree = fetched.tree;
     } catch {
-      // Ignore if remote sync not ready
+      // Ignore if Dropbox vault is not initialized yet
     }
   }
 
@@ -271,7 +245,7 @@ async function listFoldersFromSources(
 export default defineBackground(() => {
   browser.runtime.onMessage.addListener((rawMessage: unknown) => {
     if (!rawMessage || typeof rawMessage !== 'object') return;
-    const message = rawMessage as { type?: string; payload?: unknown };
+    const message = rawMessage as { type?: string; payload?: unknown; code?: string };
 
     if (message.type === 'GET_FOLDERS') {
       return (async () => {
@@ -279,15 +253,16 @@ export default defineBackground(() => {
           const settings = await getSettings();
           const folders = await listFoldersFromSources(settings);
           const desktopAlive = await isDesktopBridgeAlive(settings.bridgePort);
-          const cloudReady = await isCloudConfigured(settings);
           const tokens = await getStoredTokens();
+          const pending = await browser.storage.local.get('dropboxPendingVerifier');
           return {
             ok: true,
             folders,
             desktopAlive,
-            gdriveConnected: Boolean(tokens?.accessToken),
-            cloudReady,
-            redirectUri: browser.identity.getRedirectURL(),
+            hasBuiltInAppKey: Boolean(BUILTIN_DROPBOX_APP_KEY),
+            dropboxAuthorized: Boolean(tokens?.refreshToken),
+            dropboxAwaitingCode: Boolean(pending.dropboxPendingVerifier),
+            cloudReady: Boolean(tokens?.refreshToken && settings.masterPassword),
           };
         } catch (err) {
           return {
@@ -298,50 +273,57 @@ export default defineBackground(() => {
       })();
     }
 
-    if (message.type === 'GDRIVE_SIGN_IN') {
+    if (message.type === 'DROPBOX_BEGIN_AUTH') {
       return (async () => {
         try {
           const settings = await getSettings();
-          if (!settings.googleClientId) {
-            throw new Error('Please enter your Google OAuth Client ID before signing in');
+          const appKey = effectiveAppKey(settings);
+          if (!appKey) {
+            throw new Error('Dropbox App Key is not configured');
           }
-          const redirectUri = browser.identity.getRedirectURL();
-          const pkce = await generatePkcePair();
-          const expectedState = generateOAuthState();
-          const authUrl = buildGoogleAuthUrl({
-            clientId: settings.googleClientId,
-            redirectUri,
-            codeChallenge: pkce.codeChallenge,
-            state: expectedState,
-          });
-
-          const callbackUrlStr = await browser.identity.launchWebAuthFlow({
-            url: authUrl,
-            interactive: true,
-          });
-          if (!callbackUrlStr) throw new Error('Authentication cancelled');
-
-          const callbackUrl = new URL(callbackUrlStr);
-          const code = callbackUrl.searchParams.get('code');
-          const state = callbackUrl.searchParams.get('state');
-          if (!code || state !== expectedState) {
-            throw new Error('Invalid Google OAuth response');
-          }
-
-          const tokens = await exchangeCodeForTokens({
-            clientId: settings.googleClientId,
-            code,
-            codeVerifier: pkce.codeVerifier,
-            redirectUri,
-          });
-          await browser.storage.local.set({ gdriveTokens: tokens });
+          const pkce = await startDropboxPkceAuth(appKey);
+          await browser.storage.local.set({ dropboxPendingVerifier: pkce.codeVerifier });
+          await browser.tabs.create({ url: pkce.authUrl });
           return { ok: true };
         } catch (err) {
           return {
             ok: false,
-            error: err instanceof Error ? err.message : 'Google authentication failed',
+            error: err instanceof Error ? err.message : 'Failed to start Dropbox authorization',
           };
         }
+      })();
+    }
+
+    if (message.type === 'DROPBOX_COMPLETE_AUTH') {
+      return (async () => {
+        try {
+          const settings = await getSettings();
+          const stored = await browser.storage.local.get('dropboxPendingVerifier');
+          const verifier = stored.dropboxPendingVerifier as string | undefined;
+          if (!verifier) {
+            throw new Error('Click "Connect to Dropbox" first to start authorization');
+          }
+          const tokens = await exchangeDropboxAuthCode({
+            appKey: effectiveAppKey(settings),
+            code: message.code ?? '',
+            codeVerifier: verifier,
+          });
+          await browser.storage.local.set({ dropboxTokens: tokens });
+          await browser.storage.local.remove('dropboxPendingVerifier');
+          return { ok: true };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Dropbox authorization failed',
+          };
+        }
+      })();
+    }
+
+    if (message.type === 'DROPBOX_DISCONNECT') {
+      return (async () => {
+        await browser.storage.local.remove(['dropboxTokens', 'dropboxPendingVerifier']);
+        return { ok: true };
       })();
     }
 
@@ -400,19 +382,18 @@ export default defineBackground(() => {
           }
 
           if (tryCloud) {
-            if (!(await isCloudConfigured(settings))) {
+            if (!(await isDropboxReady(settings))) {
               throw new Error(
-                'Desktop app is unreachable and encrypted cloud sync is not configured in settings.',
+                'Desktop app is unreachable and Dropbox sync is not connected in settings.',
               );
             }
-            const transport = createCloudTransport(settings);
-            const engine = new EncryptedDriveSyncEngine(transport);
-            const { folderId, session } = await engine.initOrUnlockRemoteVault(
+            const engine = createDropboxEngine(settings);
+            const { vaultRoot, session } = await engine.initOrUnlockRemoteVault(
               settings.masterPassword,
             );
             await engine.uploadEncryptedClip({
               session,
-              folderId,
+              vaultRoot,
               title: payload.title,
               markdown: finalMarkdown,
               parentId: payload.parentId,

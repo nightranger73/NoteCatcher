@@ -18,7 +18,7 @@
     "@notecatcher/core": "workspace:*",
     "@notecatcher/crypto": "workspace:*",
     "@notecatcher/i18n": "workspace:*",
-    "@notecatcher/sync-gdrive": "workspace:*",
+    "@notecatcher/sync": "workspace:*",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

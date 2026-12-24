@@ -1,7 +1,7 @@
 [package]
 name = "notecatcher-app"
 version = "0.1.0"
-description = "NoteCatcher - Tree-structured Markdown notes with E2EE Google Drive sync"
+description = "NoteCatcher - Tree-structured Markdown notes with E2EE Dropbox Sync"
 authors = ["nightranger73"]
 license = "GPL-3.0-only"
 repository = "https://github.com/nightranger73/NoteCatcher"
@@ -18,7 +18,7 @@ tauri-build = { version = "2", features = [] }
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }

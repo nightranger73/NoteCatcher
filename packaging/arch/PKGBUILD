@@ -1,14 +1,15 @@
 # Maintainer: nightranger73 <https://github.com/nightranger73>
 pkgname=notecatcher-git
-pkgver=0.2.0.r0.gffbe67a
+pkgver=0.2.1.r0.g89d93c5
 pkgrel=1
-pkgdesc="Tree-structured Markdown note-taking app with PDF export, E2EE Google Drive sync, and Firefox/Chrome Web Clipper"
+pkgdesc="Tree-structured Markdown note-taking app with PDF export, E2EE Dropbox Sync, and Firefox/Chrome Web Clipper"
 arch=('x86_64' 'aarch64')
 url="https://github.com/nightranger73/NoteCatcher"
 license=('GPL-3.0-only')
 depends=(
   'gtk3'
   'hicolor-icon-theme'
+  'libayatana-appindicator'
   'librsvg'
   'openssl'
   'webkit2gtk-4.1'
@@ -99,5 +100,4 @@ package() {
   install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 "docs/sync-setup.md" "$pkgdir/usr/share/doc/$pkgname/sync-setup.md"
-  install -Dm644 "docs/google-drive-setup.md" "$pkgdir/usr/share/doc/$pkgname/google-drive-setup.md"
 }

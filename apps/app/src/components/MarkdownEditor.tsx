@@ -227,7 +227,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
         <button
           title={t.insertImage}
           onClick={() => fileInputRef.current?.click()}
-          className="flex items-center gap-1 px-2 py-1 rounded hover:bg-slate-800 text-slate-300 text-xs"
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded hover:bg-slate-800 text-slate-300 text-sm"
         >
           <ImagePlus className="w-4 h-4 text-indigo-400" />
           <span>{t.imageButton}</span>
