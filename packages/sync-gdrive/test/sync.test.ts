@@ -12,11 +12,14 @@ import {
 import { InvalidPasswordError, bytesToUtf8 } from '@notecatcher/crypto';
 import {
   EncryptedDriveSyncEngine,
+  GitHubRepoTransport,
+  WebDavTransport,
   buildGoogleAuthUrl,
   generatePkcePair,
   type DriveChangeEntry,
   type DriveFileEntry,
   type DriveTransport,
+  type HttpFetcher,
   type SyncLocalAdapter,
   type SyncState,
 } from '../src/index.ts';
@@ -272,5 +275,164 @@ describe('@notecatcher/sync-gdrive', () => {
     expect(res.report.downloadedNotes).toBe(1);
     expect(res.report.downloadedAssets).toBe(1);
     expect(dev.notes.get(noteId)?.meta.sourceUrl).toBe('https://example.org/post');
+  });
+
+  it('syncs encrypted vault over WebDAV (zero-MFA) without exposing plaintext', async () => {
+    const store = new Map<string, Uint8Array>();
+    const mockWebDavFetcher: HttpFetcher = async (req) => {
+      const path = new URL(req.url).pathname;
+      const makeResp = (status: number, body: Uint8Array | string = '') => {
+        const bytes = typeof body === 'string' ? new TextEncoder().encode(body) : body;
+        return {
+          status,
+          ok: status >= 200 && status < 300,
+          headers: {},
+          bytes,
+          text: () => new TextDecoder().decode(bytes),
+          json: <T,>() => JSON.parse(new TextDecoder().decode(bytes)) as T,
+        };
+      };
+
+      if (req.method === 'MKCOL') return makeResp(201);
+      if (req.method === 'PUT') {
+        const b = typeof req.body === 'string' ? new TextEncoder().encode(req.body) : req.body ?? new Uint8Array();
+        store.set(path, new Uint8Array(b));
+        return makeResp(201);
+      }
+      if (req.method === 'GET') {
+        const existing = store.get(path);
+        return existing ? makeResp(200, existing) : makeResp(404);
+      }
+      if (req.method === 'PROPFIND') {
+        const itemsXml = Array.from(store.keys())
+          .filter((p) => p.startsWith(path.replace(/\/$/, '') + '/'))
+          .map((p) => `<d:response><d:href>${p}</d:href><d:propstat><d:prop></d:prop></d:propstat></d:response>`)
+          .join('');
+        return makeResp(207, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">${itemsXml}</d:multistatus>`);
+      }
+      return makeResp(404);
+    };
+
+    const transport = new WebDavTransport({
+      baseUrl: 'https://cloud.example.org/remote.php/dav/files/alice',
+      username: 'alice',
+      password: 'app-password',
+      fetcher: mockWebDavFetcher,
+    });
+    const engine = new EncryptedDriveSyncEngine(transport);
+
+    const { folderId, session } = await engine.initOrUnlockRemoteVault('dav-master-pass', {
+      iterations: TEST_ITER,
+    });
+    const devA = new MemoryLocalAdapter();
+    const noteBody = '# Private WebDAV Note\nTop secret text';
+    const nRes = createNoteMeta(devA.tree, {
+      id: 'n-dav-1',
+      title: 'Private WebDAV Note',
+      contentHash: await computeSha256Hex(noteBody),
+    });
+    devA.tree = nRes.tree;
+    await devA.writeNote(devA.tree, { meta: nRes.note, body: noteBody });
+
+    await engine.syncVault({
+      session,
+      local: devA,
+      state: { vaultId: session.vaultId, folderId, fileMap: {} },
+    });
+
+    for (const bytes of store.values()) {
+      expect(bytesToUtf8(bytes)).not.toContain('Top secret text');
+    }
+
+    const devB = new MemoryLocalAdapter();
+    const resB = await engine.syncVault({
+      session,
+      local: devB,
+      state: { vaultId: session.vaultId, folderId, fileMap: {} },
+    });
+    expect(resB.report.downloadedNotes).toBe(1);
+    expect(devB.notes.get('n-dav-1')?.body).toBe(noteBody);
+  });
+
+  it('syncs encrypted vault over a private GitHub repository transport', async () => {
+    const files = new Map<string, { sha: string; contentB64: string }>();
+    let seq = 1;
+    const mockGhFetcher: HttpFetcher = async (req) => {
+      const url = new URL(req.url);
+      const makeJson = (status: number, data: unknown) => {
+        const bytes = new TextEncoder().encode(JSON.stringify(data));
+        return {
+          status,
+          ok: status >= 200 && status < 300,
+          headers: {},
+          bytes,
+          text: () => JSON.stringify(data),
+          json: <T,>() => data as T,
+        };
+      };
+
+      if (url.pathname === '/repos/alice/vault-repo') return makeJson(200, { id: 1 });
+      const blobMatch = url.pathname.match(/\/git\/blobs\/(.+)$/);
+      if (blobMatch?.[1]) {
+        const entry = Array.from(files.values()).find((f) => f.sha === blobMatch[1]);
+        return entry ? makeJson(200, { content: entry.contentB64 }) : makeJson(404, {});
+      }
+      const contentsPrefix = '/repos/alice/vault-repo/contents/';
+      if (url.pathname.startsWith(contentsPrefix)) {
+        const path = url.pathname.slice(contentsPrefix.length);
+        if (req.method === 'GET') {
+          if (files.has(path)) {
+            const f = files.get(path)!;
+            return makeJson(200, { name: path.split('/').pop(), path, sha: f.sha, content: f.contentB64 });
+          }
+          const dirPrefix = `${path}/`;
+          const children = Array.from(files.entries())
+            .filter(([k]) => k.startsWith(dirPrefix))
+            .map(([k, v]) => ({ name: k.slice(dirPrefix.length), path: k, sha: v.sha, type: 'file' }));
+          return children.length ? makeJson(200, children) : makeJson(404, {});
+        }
+        if (req.method === 'PUT') {
+          const parsed = JSON.parse(String(req.body)) as { content: string };
+          const sha = `sha-${seq++}`;
+          files.set(path, { sha, contentB64: parsed.content });
+          return makeJson(200, { content: { sha } });
+        }
+      }
+      return makeJson(404, {});
+    };
+
+    const transport = new GitHubRepoTransport({
+      repo: 'alice/vault-repo',
+      token: 'ghp_test',
+      fetcher: mockGhFetcher,
+    });
+    const engine = new EncryptedDriveSyncEngine(transport);
+    const { folderId, session } = await engine.initOrUnlockRemoteVault('gh-pass', {
+      iterations: TEST_ITER,
+    });
+    const devA = new MemoryLocalAdapter();
+    const noteBody = '# GitHub Synced Note';
+    const nRes = createNoteMeta(devA.tree, {
+      id: 'n-gh-1',
+      title: 'GitHub Synced Note',
+      contentHash: await computeSha256Hex(noteBody),
+    });
+    devA.tree = nRes.tree;
+    await devA.writeNote(devA.tree, { meta: nRes.note, body: noteBody });
+
+    await engine.syncVault({
+      session,
+      local: devA,
+      state: { vaultId: session.vaultId, folderId, fileMap: {} },
+    });
+
+    const devB = new MemoryLocalAdapter();
+    const resB = await engine.syncVault({
+      session,
+      local: devB,
+      state: { vaultId: session.vaultId, folderId, fileMap: {} },
+    });
+    expect(resB.report.downloadedNotes).toBe(1);
+    expect(devB.notes.get('n-gh-1')?.body).toBe(noteBody);
   });
 });

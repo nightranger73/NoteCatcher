@@ -8,12 +8,15 @@ import { decodeDataUri, rewriteMarkdownImageUrls } from '@notecatcher/clipper-co
 import { base64ToBytes, bytesToBase64 } from '@notecatcher/crypto';
 import {
   EncryptedDriveSyncEngine,
+  GitHubRepoTransport,
   GoogleDriveApiTransport,
+  WebDavTransport,
   buildGoogleAuthUrl,
   exchangeCodeForTokens,
   generateOAuthState,
   generatePkcePair,
   refreshAccessToken,
+  type DriveTransport,
   type OAuthTokens,
 } from '@notecatcher/sync-gdrive';
 
@@ -21,7 +24,14 @@ export interface ExtensionSettings {
   locale: 'en' | 'it' | 'fr' | 'de' | 'es' | 'pt' | 'zh' | 'ko';
   bridgePort: number;
   bridgeToken: string;
-  deliveryMode: 'auto' | 'local' | 'gdrive';
+  deliveryMode: 'auto' | 'local' | 'cloud';
+  cloudProvider: 'webdav' | 'github' | 'gdrive';
+  webdavUrl: string;
+  webdavUsername: string;
+  webdavPassword: string;
+  githubRepo: string;
+  githubBranch: string;
+  githubToken: string;
   googleClientId: string;
   masterPassword: string;
 }
@@ -31,6 +41,13 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   bridgePort: 41923,
   bridgeToken: '',
   deliveryMode: 'auto',
+  cloudProvider: 'webdav',
+  webdavUrl: '',
+  webdavUsername: '',
+  webdavPassword: '',
+  githubRepo: '',
+  githubBranch: 'main',
+  githubToken: '',
   googleClientId: '',
   masterPassword: '',
 };
@@ -175,6 +192,36 @@ async function fetchImageAssets(
   return { urlMap, assets: Array.from(assetsByFilename.values()) };
 }
 
+async function isCloudConfigured(settings: ExtensionSettings): Promise<boolean> {
+  if (!settings.masterPassword) return false;
+  if (settings.cloudProvider === 'webdav') {
+    return Boolean(settings.webdavUrl.trim() && settings.webdavUsername.trim() && settings.webdavPassword);
+  }
+  if (settings.cloudProvider === 'github') {
+    return Boolean(settings.githubRepo.trim() && settings.githubToken.trim());
+  }
+  const tokens = await getStoredTokens();
+  return Boolean(settings.googleClientId.trim() && tokens?.accessToken);
+}
+
+function createCloudTransport(settings: ExtensionSettings): DriveTransport {
+  if (settings.cloudProvider === 'webdav') {
+    return new WebDavTransport({
+      baseUrl: settings.webdavUrl,
+      username: settings.webdavUsername,
+      password: settings.webdavPassword,
+    });
+  }
+  if (settings.cloudProvider === 'github') {
+    return new GitHubRepoTransport({
+      repo: settings.githubRepo,
+      branch: settings.githubBranch || 'main',
+      token: settings.githubToken,
+    });
+  }
+  return new GoogleDriveApiTransport(() => getValidAccessToken(settings));
+}
+
 async function listFoldersFromSources(
   settings: ExtensionSettings,
 ): Promise<{ id: string; label: string }[]> {
@@ -189,15 +236,15 @@ async function listFoldersFromSources(
     }
   }
 
-  if (!tree && settings.googleClientId && settings.masterPassword) {
+  if (!tree && (await isCloudConfigured(settings))) {
     try {
-      const transport = new GoogleDriveApiTransport(() => getValidAccessToken(settings));
+      const transport = createCloudTransport(settings);
       const engine = new EncryptedDriveSyncEngine(transport);
       const { folderId, session } = await engine.initOrUnlockRemoteVault(settings.masterPassword);
       const fetched = await engine.fetchRemoteTree(session, folderId);
       tree = fetched.tree;
     } catch {
-      // Ignore if Drive not yet connected
+      // Ignore if remote sync not ready
     }
   }
 
@@ -232,12 +279,14 @@ export default defineBackground(() => {
           const settings = await getSettings();
           const folders = await listFoldersFromSources(settings);
           const desktopAlive = await isDesktopBridgeAlive(settings.bridgePort);
+          const cloudReady = await isCloudConfigured(settings);
           const tokens = await getStoredTokens();
           return {
             ok: true,
             folders,
             desktopAlive,
             gdriveConnected: Boolean(tokens?.accessToken),
+            cloudReady,
             redirectUri: browser.identity.getRedirectURL(),
           };
         } catch (err) {
@@ -318,7 +367,7 @@ export default defineBackground(() => {
           const finalMarkdown = rewriteMarkdownImageUrls(payload.markdown, urlMap);
 
           const tryLocal = settings.deliveryMode === 'local' || settings.deliveryMode === 'auto';
-          const tryDrive = settings.deliveryMode === 'gdrive' || settings.deliveryMode === 'auto';
+          const tryCloud = settings.deliveryMode === 'cloud' || settings.deliveryMode === 'auto';
 
           if (tryLocal && settings.bridgeToken && (await isDesktopBridgeAlive(settings.bridgePort))) {
             const res = await fetch(`http://127.0.0.1:${settings.bridgePort}/clip`, {
@@ -350,13 +399,13 @@ export default defineBackground(() => {
             };
           }
 
-          if (tryDrive) {
-            if (!settings.googleClientId || !settings.masterPassword) {
+          if (tryCloud) {
+            if (!(await isCloudConfigured(settings))) {
               throw new Error(
-                'Desktop app is unreachable and Google Drive E2EE is not configured in settings.',
+                'Desktop app is unreachable and encrypted cloud sync is not configured in settings.',
               );
             }
-            const transport = new GoogleDriveApiTransport(() => getValidAccessToken(settings));
+            const transport = createCloudTransport(settings);
             const engine = new EncryptedDriveSyncEngine(transport);
             const { folderId, session } = await engine.initOrUnlockRemoteVault(
               settings.masterPassword,
@@ -373,7 +422,7 @@ export default defineBackground(() => {
             });
             return {
               ok: true,
-              target: 'gdrive',
+              target: 'cloud',
               imageCount: assets.length,
             };
           }

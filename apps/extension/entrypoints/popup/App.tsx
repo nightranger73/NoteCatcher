@@ -18,6 +18,13 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   bridgePort: 41923,
   bridgeToken: '',
   deliveryMode: 'auto',
+  cloudProvider: 'webdav',
+  webdavUrl: '',
+  webdavUsername: '',
+  webdavPassword: '',
+  githubRepo: '',
+  githubBranch: 'main',
+  githubToken: '',
   googleClientId: '',
   masterPassword: '',
 };
@@ -34,6 +41,7 @@ export function App() {
   const [folders, setFolders] = useState<{ id: string; label: string }[]>([]);
   const [desktopAlive, setDesktopAlive] = useState(false);
   const [gdriveConnected, setGdriveConnected] = useState(false);
+  const [cloudReady, setCloudReady] = useState(false);
   const [redirectUri, setRedirectUri] = useState('');
   const [settings, setSettings] = useState<ExtensionSettings>(DEFAULT_SETTINGS);
   const [busy, setBusy] = useState(false);
@@ -97,12 +105,14 @@ export function App() {
         folders?: { id: string; label: string }[];
         desktopAlive?: boolean;
         gdriveConnected?: boolean;
+        cloudReady?: boolean;
         redirectUri?: string;
       };
       if (folderRes?.ok) {
         setFolders(folderRes.folders ?? []);
         setDesktopAlive(Boolean(folderRes.desktopAlive));
         setGdriveConnected(Boolean(folderRes.gdriveConnected));
+        setCloudReady(Boolean(folderRes.cloudReady));
         setRedirectUri(folderRes.redirectUri ?? '');
       }
 
@@ -151,7 +161,7 @@ export function App() {
       })) as { ok: boolean; target?: string; imageCount?: number; error?: string };
 
       if (res?.ok) {
-        const dest = res.target === 'desktop' ? t.destDesktop : t.destGdrive;
+        const dest = res.target === 'desktop' ? t.destDesktop : t.destCloud;
         setStatus({
           type: 'ok',
           text: formatMessage(t.statusSaved, { target: dest, count: res.imageCount ?? 0 }),
@@ -172,10 +182,12 @@ export function App() {
       ok: boolean;
       folders?: { id: string; label: string }[];
       desktopAlive?: boolean;
+      cloudReady?: boolean;
     };
     if (folderRes?.ok) {
       setFolders(folderRes.folders ?? []);
       setDesktopAlive(Boolean(folderRes.desktopAlive));
+      setCloudReady(Boolean(folderRes.cloudReady));
     }
   };
 
@@ -223,7 +235,7 @@ export function App() {
               {t.desktopLabel}: {desktopAlive ? `🟢 ${t.desktopActive}` : `⚪ ${t.desktopClosed}`}
             </span>
             <span className="nc-pill">
-              {t.driveLabel}: {gdriveConnected ? `🔒 ${t.driveReady}` : `⚪ ${t.driveDisconnected}`}
+              {t.cloudLabel}: {cloudReady ? `🔒 ${t.driveReady}` : `⚪ ${t.driveDisconnected}`}
             </span>
             {clip && (
               <span className="nc-pill">
@@ -346,7 +358,7 @@ export function App() {
             >
               <option value="auto">{t.deliveryAuto}</option>
               <option value="local">{t.deliveryLocal}</option>
-              <option value="gdrive">{t.deliveryDrive}</option>
+              <option value="cloud">{t.deliveryCloud}</option>
             </select>
           </div>
 
@@ -361,19 +373,104 @@ export function App() {
           </div>
 
           <div className="nc-field">
-            <label className="nc-label">{t.googleClientIdLabel}</label>
-            <input
-              className="nc-input"
-              value={settings.googleClientId}
-              onChange={(e) => setSettings({ ...settings, googleClientId: e.target.value })}
-              placeholder="xxxx.apps.googleusercontent.com"
-            />
-            {redirectUri && (
-              <span className="nc-label">
-                {formatMessage(t.redirectUriLabel, { uri: redirectUri })}
-              </span>
-            )}
+            <label className="nc-label">{tSettings.syncSection}</label>
+            <select
+              className="nc-select"
+              value={settings.cloudProvider}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  cloudProvider: e.target.value as ExtensionSettings['cloudProvider'],
+                })
+              }
+            >
+              <option value="webdav">{tSettings.providerWebdav}</option>
+              <option value="github">{tSettings.providerGithub}</option>
+              <option value="gdrive">{tSettings.providerGdrive}</option>
+            </select>
           </div>
+
+          {settings.cloudProvider === 'webdav' && (
+            <>
+              <div className="nc-field">
+                <label className="nc-label">{tSettings.webdavUrlLabel}</label>
+                <input
+                  className="nc-input"
+                  value={settings.webdavUrl}
+                  onChange={(e) => setSettings({ ...settings, webdavUrl: e.target.value })}
+                  placeholder="https://cloud.example.com/remote.php/dav/files/user"
+                />
+              </div>
+              <div className="nc-field">
+                <label className="nc-label">{tSettings.webdavUserLabel}</label>
+                <input
+                  className="nc-input"
+                  value={settings.webdavUsername}
+                  onChange={(e) => setSettings({ ...settings, webdavUsername: e.target.value })}
+                />
+              </div>
+              <div className="nc-field">
+                <label className="nc-label">{tSettings.webdavPassLabel}</label>
+                <input
+                  type="password"
+                  className="nc-input"
+                  value={settings.webdavPassword}
+                  onChange={(e) => setSettings({ ...settings, webdavPassword: e.target.value })}
+                />
+              </div>
+            </>
+          )}
+
+          {settings.cloudProvider === 'github' && (
+            <>
+              <div className="nc-field">
+                <label className="nc-label">{tSettings.githubRepoLabel}</label>
+                <input
+                  className="nc-input"
+                  value={settings.githubRepo}
+                  onChange={(e) => setSettings({ ...settings, githubRepo: e.target.value })}
+                  placeholder="username/notecatcher-vault"
+                />
+              </div>
+              <div className="nc-field">
+                <label className="nc-label">{tSettings.githubTokenLabel}</label>
+                <input
+                  type="password"
+                  className="nc-input"
+                  value={settings.githubToken}
+                  onChange={(e) => setSettings({ ...settings, githubToken: e.target.value })}
+                  placeholder="github_pat_..."
+                />
+              </div>
+            </>
+          )}
+
+          {settings.cloudProvider === 'gdrive' && (
+            <>
+              <div className="nc-field">
+                <label className="nc-label">{t.googleClientIdLabel}</label>
+                <input
+                  className="nc-input"
+                  value={settings.googleClientId}
+                  onChange={(e) => setSettings({ ...settings, googleClientId: e.target.value })}
+                  placeholder="xxxx.apps.googleusercontent.com"
+                />
+                {redirectUri && (
+                  <span className="nc-label">
+                    {formatMessage(t.redirectUriLabel, { uri: redirectUri })}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="nc-btn"
+                disabled={busy || !settings.googleClientId}
+                onClick={() => void handleGoogleSignIn()}
+              >
+                {gdriveConnected ? t.googleReconnectBtn : t.googleSignInBtn}
+              </button>
+            </>
+          )}
 
           <div className="nc-field">
             <label className="nc-label">{t.masterPassLabel}</label>
@@ -385,15 +482,6 @@ export function App() {
               placeholder={t.masterPassPlaceholder}
             />
           </div>
-
-          <button
-            type="button"
-            className="nc-btn"
-            disabled={busy || !settings.googleClientId}
-            onClick={() => void handleGoogleSignIn()}
-          >
-            {gdriveConnected ? t.googleReconnectBtn : t.googleSignInBtn}
-          </button>
 
           {status && <div className={`nc-status ${status.type}`}>{status.text}</div>}
 

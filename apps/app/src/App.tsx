@@ -70,13 +70,9 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [tagInput, setTagInput] = useState('');
 
-  // Encrypted Google Drive sync state
-  const [clientId, setClientId] = useState(() => {
-    const saved = localStorage.getItem('nc:gdrive:clientId') ?? '';
-    syncRef.current.setClientId(saved);
-    return saved;
-  });
-  const [isSignedIn, setIsSignedIn] = useState(() => syncRef.current.isSignedIn());
+  // Encrypted multi-provider sync state (WebDAV / GitHub / Google Drive)
+  const [syncConfig, setSyncConfig] = useState(() => syncRef.current.getConfig());
+  const [isSignedInGoogle, setIsSignedInGoogle] = useState(() => syncRef.current.isSignedInGoogle());
   const [isUnlocked, setIsUnlocked] = useState(() => syncRef.current.isUnlocked());
   const [syncBusy, setSyncBusy] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(() =>
@@ -84,8 +80,9 @@ export function App() {
   );
   const [customSyncStatus, setCustomSyncStatus] = useState<string | null>(null);
 
+  const isReadyToUnlock = syncRef.current.isReadyToUnlock();
   const syncStatus =
-    customSyncStatus ?? (isSignedIn ? tSettings.statusConnectedLocked : tSettings.statusLocal);
+    customSyncStatus ?? (isReadyToUnlock ? tSettings.statusConnectedLocked : tSettings.statusLocal);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -611,13 +608,17 @@ export function App() {
         bridgeInfo={bridgeInfo}
         onPickVaultDir={handlePickVaultDir}
         sync={{
-          clientId,
-          onClientIdChange: (v) => {
-            setClientId(v);
-            syncRef.current.setClientId(v);
-            localStorage.setItem('nc:gdrive:clientId', v);
+          config: syncConfig,
+          onConfigChange: (patch) => {
+            const next = syncRef.current.updateConfig(patch);
+            setSyncConfig(next);
+            if (patch.provider && patch.provider !== syncConfig.provider) {
+              setIsUnlocked(false);
+              setCustomSyncStatus(null);
+            }
           },
-          isSignedIn,
+          isReadyToUnlock,
+          isSignedInGoogle,
           isUnlocked,
           syncStatus,
           lastSyncedAt,
@@ -626,8 +627,8 @@ export function App() {
             setSyncBusy(true);
             setCustomSyncStatus(tSettings.statusAuthenticating);
             try {
-              await syncRef.current.signInWithGoogle(clientId);
-              setIsSignedIn(true);
+              await syncRef.current.signInWithGoogle(syncConfig.googleClientId);
+              setIsSignedInGoogle(true);
               setCustomSyncStatus(tSettings.statusConnectedPrompt);
               showToast(tSettings.toastAuthComplete);
             } catch (err) {
@@ -640,7 +641,7 @@ export function App() {
           },
           onSignOutGoogle: () => {
             syncRef.current.signOut();
-            setIsSignedIn(false);
+            setIsSignedInGoogle(false);
             setIsUnlocked(false);
             setCustomSyncStatus(tSettings.statusDisconnected);
           },

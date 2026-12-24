@@ -1,6 +1,7 @@
 use base64::Engine;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -63,6 +64,23 @@ pub struct ClipReceivedEvent {
     pub source_url: Option<String>,
     pub tags: Option<Vec<String>>,
     pub assets: Vec<SavedClipAssetMeta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeHttpRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: Option<HashMap<String, String>>,
+    pub body_base64: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeHttpResponse {
+    pub status: u16,
+    pub headers: HashMap<String, String>,
+    pub body_base64: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -219,6 +237,46 @@ fn vault_read_asset_base64(
 #[tauri::command]
 fn vault_save_exported_file(path: String, content: String) -> Result<(), String> {
     fs::write(path, content).map_err(|e| e.to_string())
+}
+
+/// CORS-free native HTTP client for WebDAV (PROPFIND/MKCOL/PUT/GET/DELETE), GitHub API, and Google Drive.
+#[tauri::command]
+async fn native_http_request(req: NativeHttpRequest) -> Result<NativeHttpResponse, String> {
+    let method = reqwest::Method::from_bytes(req.method.as_bytes()).map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder()
+        .user_agent("NoteCatcher/0.1")
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut builder = client.request(method, &req.url);
+    if let Some(headers) = req.headers {
+        for (k, v) in headers {
+            builder = builder.header(&k, &v);
+        }
+    }
+    if let Some(b64) = req.body_base64 {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64.as_bytes())
+            .map_err(|e| e.to_string())?;
+        builder = builder.body(bytes);
+    }
+
+    let resp = builder.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status().as_u16();
+    let mut out_headers = HashMap::new();
+    for (k, v) in resp.headers() {
+        if let Ok(val) = v.to_str() {
+            out_headers.insert(k.as_str().to_ascii_lowercase(), val.to_string());
+        }
+    }
+    let body_bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    let body_base64 = base64::engine::general_purpose::STANDARD.encode(&body_bytes);
+
+    Ok(NativeHttpResponse {
+        status,
+        headers: out_headers,
+        body_base64,
+    })
 }
 
 /// Starts a one-shot loopback HTTP server on 127.0.0.1 for Google OAuth 2.0 PKCE redirect (desktop).
@@ -500,6 +558,7 @@ pub fn run() {
             vault_write_asset_base64,
             vault_read_asset_base64,
             vault_save_exported_file,
+            native_http_request,
             oauth_start_loopback,
             oauth_wait_for_callback
         ])

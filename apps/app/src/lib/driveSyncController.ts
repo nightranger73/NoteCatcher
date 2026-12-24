@@ -1,13 +1,18 @@
 import type { VaultTreeState } from '@notecatcher/core';
-import type { VaultSession } from '@notecatcher/crypto';
+import { base64ToBytes, bytesToBase64, utf8ToBytes, type VaultSession } from '@notecatcher/crypto';
 import {
   EncryptedDriveSyncEngine,
+  GitHubRepoTransport,
   GoogleDriveApiTransport,
+  WebDavTransport,
   buildGoogleAuthUrl,
+  defaultHttpFetcher,
   exchangeCodeForTokens,
   generateOAuthState,
   generatePkcePair,
   refreshAccessToken,
+  type DriveTransport,
+  type HttpFetcher,
   type OAuthTokens,
   type SyncLocalAdapter,
   type SyncReport,
@@ -15,8 +20,33 @@ import {
 } from '@notecatcher/sync-gdrive';
 import { isTauriRuntime, type LocalVaultStorage } from './vaultStorage.ts';
 
+export type SyncProvider = 'webdav' | 'github' | 'gdrive';
+
+export interface SyncProviderConfig {
+  provider: SyncProvider;
+  webdavUrl: string;
+  webdavUsername: string;
+  webdavPassword: string;
+  githubRepo: string;
+  githubBranch: string;
+  githubToken: string;
+  googleClientId: string;
+}
+
+const CONFIG_KEY = 'nc:sync:config:v2';
 const TOKENS_KEY = 'nc:gdrive:tokens:v1';
-const SYNC_STATE_KEY = 'nc:gdrive:syncState:v1';
+const SYNC_STATE_KEY = 'nc:sync:state:v2';
+
+export const DEFAULT_SYNC_CONFIG: SyncProviderConfig = {
+  provider: 'webdav',
+  webdavUrl: '',
+  webdavUsername: '',
+  webdavPassword: '',
+  githubRepo: '',
+  githubBranch: 'main',
+  githubToken: '',
+  googleClientId: '',
+};
 
 interface OAuthCallbackResult {
   code?: string | null;
@@ -25,14 +55,66 @@ interface OAuthCallbackResult {
   redirectUri: string;
 }
 
+interface NativeHttpResponse {
+  status: number;
+  headers: Record<string, string>;
+  bodyBase64: string;
+}
+
+const tauriNativeHttpFetcher: HttpFetcher = async (req) => {
+  if (!isTauriRuntime()) {
+    return defaultHttpFetcher(req);
+  }
+  const { invoke } = await import('@tauri-apps/api/core');
+  let bodyBase64: string | undefined;
+  if (typeof req.body === 'string') {
+    bodyBase64 = bytesToBase64(utf8ToBytes(req.body));
+  } else if (req.body instanceof Uint8Array) {
+    bodyBase64 = bytesToBase64(req.body);
+  }
+
+  const resp = await invoke<NativeHttpResponse>('native_http_request', {
+    req: {
+      method: req.method,
+      url: req.url,
+      headers: req.headers ?? {},
+      bodyBase64,
+    },
+  });
+
+  const bytes = base64ToBytes(resp.bodyBase64);
+  return {
+    status: resp.status,
+    ok: resp.status >= 200 && resp.status < 300,
+    headers: resp.headers,
+    bytes,
+    text: () => new TextDecoder().decode(bytes),
+    json: <T,>() => JSON.parse(new TextDecoder().decode(bytes)) as T,
+  };
+};
+
 export class DriveSyncController {
+  private config: SyncProviderConfig = { ...DEFAULT_SYNC_CONFIG };
   private tokens: OAuthTokens | null = null;
   private session: VaultSession | null = null;
   private folderId: string | null = null;
   private syncState: SyncState | null = null;
-  private clientId = '';
 
   constructor() {
+    const rawCfg = localStorage.getItem(CONFIG_KEY);
+    if (rawCfg) {
+      try {
+        this.config = { ...DEFAULT_SYNC_CONFIG, ...(JSON.parse(rawCfg) as Partial<SyncProviderConfig>) };
+      } catch {
+        // keep defaults
+      }
+    } else {
+      const legacyClientId = localStorage.getItem('nc:gdrive:clientId');
+      if (legacyClientId) {
+        this.config.googleClientId = legacyClientId;
+      }
+    }
+
     const rawTokens = localStorage.getItem(TOKENS_KEY);
     if (rawTokens) {
       try {
@@ -41,6 +123,7 @@ export class DriveSyncController {
         this.tokens = null;
       }
     }
+
     const rawState = localStorage.getItem(SYNC_STATE_KEY);
     if (rawState) {
       try {
@@ -52,11 +135,34 @@ export class DriveSyncController {
     }
   }
 
-  setClientId(clientId: string) {
-    this.clientId = clientId.trim();
+  getConfig(): SyncProviderConfig {
+    return { ...this.config };
   }
 
-  isSignedIn(): boolean {
+  updateConfig(patch: Partial<SyncProviderConfig>): SyncProviderConfig {
+    const providerChanged = patch.provider && patch.provider !== this.config.provider;
+    this.config = { ...this.config, ...patch };
+    localStorage.setItem(CONFIG_KEY, JSON.stringify(this.config));
+    if (providerChanged) {
+      this.session = null;
+      this.folderId = null;
+      this.syncState = null;
+      localStorage.removeItem(SYNC_STATE_KEY);
+    }
+    return this.getConfig();
+  }
+
+  isReadyToUnlock(): boolean {
+    if (this.config.provider === 'webdav') {
+      return Boolean(this.config.webdavUrl.trim() && this.config.webdavUsername.trim() && this.config.webdavPassword);
+    }
+    if (this.config.provider === 'github') {
+      return Boolean(this.config.githubRepo.trim() && this.config.githubToken.trim());
+    }
+    return Boolean(this.tokens?.accessToken);
+  }
+
+  isSignedInGoogle(): boolean {
     return Boolean(this.tokens?.accessToken);
   }
 
@@ -71,12 +177,44 @@ export class DriveSyncController {
   signOut() {
     this.tokens = null;
     this.session = null;
+    this.folderId = null;
     localStorage.removeItem(TOKENS_KEY);
   }
 
+  lockVault() {
+    this.session = null;
+  }
+
+  private createTransport(): DriveTransport {
+    if (this.config.provider === 'webdav') {
+      if (!this.config.webdavUrl.trim()) {
+        throw new Error('Please enter your WebDAV server URL');
+      }
+      return new WebDavTransport({
+        baseUrl: this.config.webdavUrl,
+        username: this.config.webdavUsername,
+        password: this.config.webdavPassword,
+        fetcher: tauriNativeHttpFetcher,
+      });
+    }
+
+    if (this.config.provider === 'github') {
+      if (!this.config.githubRepo.trim() || !this.config.githubToken.trim()) {
+        throw new Error('Please enter your GitHub repository (owner/repo) and Personal Access Token');
+      }
+      return new GitHubRepoTransport({
+        repo: this.config.githubRepo,
+        branch: this.config.githubBranch || 'main',
+        token: this.config.githubToken,
+        fetcher: tauriNativeHttpFetcher,
+      });
+    }
+
+    return new GoogleDriveApiTransport(() => this.getValidAccessToken());
+  }
+
   private createEngine(): EncryptedDriveSyncEngine {
-    const transport = new GoogleDriveApiTransport(() => this.getValidAccessToken());
-    return new EncryptedDriveSyncEngine(transport);
+    return new EncryptedDriveSyncEngine(this.createTransport());
   }
 
   private async getValidAccessToken(): Promise<string> {
@@ -89,11 +227,11 @@ export class DriveSyncController {
     if (!this.tokens.refreshToken) {
       throw new Error('Google session expired: please sign in again');
     }
-    if (!this.clientId) {
+    if (!this.config.googleClientId.trim()) {
       throw new Error('Missing Google OAuth Client ID');
     }
     const refreshed = await refreshAccessToken({
-      clientId: this.clientId,
+      clientId: this.config.googleClientId.trim(),
       refreshToken: this.tokens.refreshToken,
     });
     this.tokens = refreshed;
@@ -102,8 +240,8 @@ export class DriveSyncController {
   }
 
   async signInWithGoogle(clientId: string): Promise<void> {
-    this.clientId = clientId.trim();
-    if (!this.clientId) {
+    this.updateConfig({ googleClientId: clientId.trim() });
+    if (!this.config.googleClientId) {
       throw new Error('Please enter your Google OAuth Client ID first');
     }
     if (!isTauriRuntime()) {
@@ -121,7 +259,7 @@ export class DriveSyncController {
     const expectedState = generateOAuthState();
 
     const authUrl = buildGoogleAuthUrl({
-      clientId: this.clientId,
+      clientId: this.config.googleClientId,
       redirectUri,
       codeChallenge: pkce.codeChallenge,
       state: expectedState,
@@ -139,7 +277,7 @@ export class DriveSyncController {
     }
 
     const tokens = await exchangeCodeForTokens({
-      clientId: this.clientId,
+      clientId: this.config.googleClientId,
       code: result.code,
       codeVerifier: pkce.codeVerifier,
       redirectUri,
@@ -197,7 +335,9 @@ export class DriveSyncController {
               ? 'image/webp'
               : ext === 'gif'
                 ? 'image/gif'
-                : 'image/png';
+                : ext === 'svg'
+                  ? 'image/svg+xml'
+                  : 'image/png';
         await storage.saveAssetBytes(bytes, mime);
       },
     };

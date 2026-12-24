@@ -9,7 +9,7 @@ Repository: [https://github.com/nightranger73/NoteCatcher](https://github.com/ni
 - **Tree-structured Markdown vault**: notes are stored locally as standard `.md` files with YAML frontmatter and local image assets (`assets/<sha256>.<ext>`).
 - **Rich Markdown Editor & Live Preview**: CodeMirror 6 with syntax highlighting, formatting toolbar, split view, and drag-and-drop / clipboard image pasting.
 - **PDF Export**: export a single note or an entire folder branch (with an automatic Table of Contents) to PDF.
-- **Zero-Knowledge Google Drive Sync**: notes, titles, folder hierarchy, and images are encrypted locally with **PBKDF2-HMAC-SHA256 (600,000 iterations) + AES-256-GCM** envelope encryption before uploading to Google Drive (`drive.file` least-privilege scope).
+- **Zero-Knowledge Encrypted Sync (No MFA Required)**: notes, titles, folder hierarchy, and images are encrypted locally with **PBKDF2-HMAC-SHA256 (600,000 iterations) + AES-256-GCM** envelope encryption before uploading to **WebDAV** (Nextcloud, Koofr, NAS — zero MFA!), a **private GitHub repository**, or **Google Drive** (`drive.file` scope).
 - **Firefox & Chrome Web Clipper**: capture clean articles (`@mozilla/readability`), full pages, current text selections, or DOM blocks via an interactive visual picker — with automatic image download and delivery either to the running desktop app or directly encrypted to Google Drive.
 - **Internationalization (i18n)**: English default UI with external JSON locale files for **Italian (`it`)**, **French (`fr`)**, **German (`de`)**, **Spanish (`es`)**, **Portuguese (`pt`)**, **Chinese (`zh`)**, and **Korean (`ko`)**.
 
@@ -80,8 +80,9 @@ All UI strings live in standalone external JSON files under `packages/i18n/local
 
 Switch languages at runtime from **Settings -> Language** in both the app and the browser extension. During app builds, the external JSON files are copied to `dist/locales/` and fetched dynamically at runtime.
 
-## Encrypted Google Drive Sync & Android Builds
-- Google Cloud OAuth setup (free personal mode): see [docs/google-drive-setup.md](./docs/google-drive-setup.md).
+## Encrypted Cloud Sync & Android Builds
+- Zero-MFA sync setup (**WebDAV** / **Private GitHub Repo** / Google Drive): see [docs/sync-setup.md](./docs/sync-setup.md).
+- Google Cloud OAuth setup (optional): see [docs/google-drive-setup.md](./docs/google-drive-setup.md).
 - Android APK/AAB build instructions: see [docs/android-setup.md](./docs/android-setup.md).
 
 ## License

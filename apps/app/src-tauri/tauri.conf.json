@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' data: blob:; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; connect-src 'self' https://www.googleapis.com https://oauth2.googleapis.com https://accounts.google.com http://127.0.0.1:*"
+      "csp": "default-src 'self' data: blob:; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://127.0.0.1:* http://localhost:*"
     }
   },
   "bundle": {
