@@ -6,6 +6,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { searchKeymap } from '@codemirror/search';
+import { convertClipboardHtmlToMarkdown } from '@notecatcher/clipper-core';
 import {
   Bold,
   CheckSquare,
@@ -24,12 +25,14 @@ interface MarkdownEditorProps {
   value: string;
   onChange: (next: string) => void;
   onPasteOrDropImage: (file: File) => Promise<string | null>;
+  onDownloadRemoteImage?: (url: string) => Promise<string | null>;
 }
 
 export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   value,
   onChange,
   onPasteOrDropImage,
+  onDownloadRemoteImage,
 }) => {
   const { catalog } = useI18n();
   const t = catalog.editor;
@@ -37,11 +40,14 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   const viewRef = useRef<EditorView | null>(null);
   const placeholderCompartmentRef = useRef(new Compartment());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const forcePlainPasteRef = useRef(false);
   const onChangeRef = useRef(onChange);
   const onImageRef = useRef(onPasteOrDropImage);
+  const onDownloadImageRef = useRef(onDownloadRemoteImage);
 
   onChangeRef.current = onChange;
   onImageRef.current = onPasteOrDropImage;
+  onDownloadImageRef.current = onDownloadRemoteImage;
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -53,6 +59,36 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       view.dispatch({
         changes: { from: pos, to: pos, insert: `\n${mdLink}\n` },
       });
+    };
+
+    const localizePastedImages = async (view: EditorView, imageUrls: string[]) => {
+      const downloader = onDownloadImageRef.current;
+      if (!downloader || imageUrls.length === 0) return;
+
+      const uniqueUrls = Array.from(new Set(imageUrls));
+      for (const remoteUrl of uniqueUrls) {
+        try {
+          const filename = await downloader(remoteUrl);
+          if (!filename || viewRef.current !== view) continue;
+
+          const needle = `(${remoteUrl})`;
+          const replacement = `(assets/${filename})`;
+          const docText = view.state.doc.toString();
+          const changes: { from: number; to: number; insert: string }[] = [];
+          let searchFrom = 0;
+          while (searchFrom < docText.length) {
+            const idx = docText.indexOf(needle, searchFrom);
+            if (idx === -1) break;
+            changes.push({ from: idx, to: idx + needle.length, insert: replacement });
+            searchFrom = idx + needle.length;
+          }
+          if (changes.length > 0) {
+            view.dispatch({ changes });
+          }
+        } catch {
+          // Keep original URL if image download fails
+        }
+      }
     };
 
     const startState = EditorState.create({
@@ -70,19 +106,67 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           }
         }),
         EditorView.domEventHandlers({
+          keydown(event) {
+            if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'v') {
+              forcePlainPasteRef.current = true;
+              setTimeout(() => {
+                forcePlainPasteRef.current = false;
+              }, 250);
+            }
+            return false;
+          },
           paste(event, view) {
-            const items = event.clipboardData?.items;
-            if (!items) return false;
-            for (const item of Array.from(items)) {
-              if (item.type.startsWith('image/')) {
-                const file = item.getAsFile();
-                if (file) {
-                  event.preventDefault();
-                  void handleImageFile(view, file);
-                  return true;
+            const clipboard = event.clipboardData;
+            if (!clipboard) return false;
+
+            const plainText = clipboard.getData('text/plain') ?? '';
+
+            // 1. Direct clipboard image (screenshot or "Copy Image" with no text selection)
+            const items = clipboard.items;
+            if (items && !plainText.trim()) {
+              for (const item of Array.from(items)) {
+                if (item.type.startsWith('image/')) {
+                  const file = item.getAsFile();
+                  if (file) {
+                    event.preventDefault();
+                    void handleImageFile(view, file);
+                    return true;
+                  }
                 }
               }
             }
+
+            // 2. Ctrl+Shift+V: force raw plain-text paste
+            if (forcePlainPasteRef.current) {
+              forcePlainPasteRef.current = false;
+              if (plainText) {
+                event.preventDefault();
+                const { from, to } = view.state.selection.main;
+                view.dispatch({
+                  changes: { from, to, insert: plainText },
+                  selection: { anchor: from + plainText.length },
+                });
+                return true;
+              }
+              return false;
+            }
+
+            // 3. Smart HTML -> Markdown paste (browser articles, tables, lists, links, images)
+            const html = clipboard.getData('text/html') ?? '';
+            const converted = convertClipboardHtmlToMarkdown(html, plainText);
+            if (converted && converted.markdown) {
+              event.preventDefault();
+              const { from, to } = view.state.selection.main;
+              view.dispatch({
+                changes: { from, to, insert: converted.markdown },
+                selection: { anchor: from + converted.markdown.length },
+              });
+              if (converted.imageUrls.length > 0) {
+                void localizePastedImages(view, converted.imageUrls);
+              }
+              return true;
+            }
+
             return false;
           },
           drop(event, view) {

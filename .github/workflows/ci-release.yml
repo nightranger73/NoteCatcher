@@ -3,12 +3,12 @@ name: CI & Cross-Platform Build
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v*', '[0-9].*']
   pull_request:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Optional release tag (e.g. v0.1.0; leave empty for rolling nightly pre-release)'
+        description: 'Optional release tag (e.g. v0.2.3 or v0.2.2.5; leave empty for rolling nightly pre-release)'
         required: false
         type: string
 
@@ -17,8 +17,55 @@ env:
   VITE_DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
 
 jobs:
+  resolve-version:
+    name: Resolve Build Version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+      is_prerelease: ${{ steps.ver.outputs.is_prerelease }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - id: ver
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+            VERSION="${VERSION#V}"
+            IS_PRE="false"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            TAG="$INPUT_TAG"
+            VERSION="${TAG#v}"
+            VERSION="${VERSION#V}"
+            IS_PRE="false"
+          else
+            LATEST_TAG="$(git tag --list --sort=-v:refname | grep -E '^[vV]?[0-9]+\.' | head -n 1 || true)"
+            TAG="nightly"
+            VERSION="${LATEST_TAG#v}"
+            VERSION="${VERSION#V}"
+            if [[ -z "$VERSION" ]]; then
+              VERSION="0.1.0"
+            fi
+            IS_PRE="true"
+          fi
+
+          if [[ "$VERSION" == *-* ]]; then
+            IS_PRE="true"
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag=$TAG version=$VERSION is_prerelease=$IS_PRE"
+
   test-and-extensions:
     name: Test, Typecheck & Extensions (Chrome + Firefox)
+    needs: resolve-version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -30,6 +77,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Sync version from tag (${{ needs.resolve-version.outputs.version }})
+        run: node scripts/sync-version.mjs "${{ needs.resolve-version.outputs.version }}"
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm --filter @notecatcher/app build
@@ -47,6 +96,7 @@ jobs:
           for f in apps/extension/.output/*-firefox.zip; do
             cp -v "$f" "dist-extensions/$(basename "${f%.zip}.xpi")"
           done
+          node scripts/sync-version.mjs --normalize-dir "${{ needs.resolve-version.outputs.version }}" dist-extensions
           ls -lh dist-extensions/
       - uses: actions/upload-artifact@v6
         with:
@@ -61,7 +111,7 @@ jobs:
 
   build-desktop:
     name: Build Tauri Desktop (${{ matrix.platform }})
-    needs: test-and-extensions
+    needs: [resolve-version, test-and-extensions]
     strategy:
       fail-fast: false
       matrix:
@@ -87,19 +137,29 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - run: pnpm install --frozen-lockfile
+      - name: Sync version from tag (${{ needs.resolve-version.outputs.version }})
+        run: node scripts/sync-version.mjs "${{ needs.resolve-version.outputs.version }}"
       - run: pnpm --filter @notecatcher/app tauri build
+      - name: Collect versioned desktop packages
+        shell: bash
+        run: |
+          mkdir -p dist-desktop
+          find apps/app/src-tauri/target/release/bundle -type f \( \
+            -name '*.deb' -o \
+            -name '*.AppImage' -o \
+            -name '*.msi' -o \
+            -name '*.exe' \
+          \) -exec cp -v {} dist-desktop/ \;
+          node scripts/sync-version.mjs --normalize-dir "${{ needs.resolve-version.outputs.version }}" dist-desktop
+          ls -lh dist-desktop/
       - uses: actions/upload-artifact@v6
         with:
           name: notecatcher-${{ matrix.platform }}
-          path: |
-            apps/app/src-tauri/target/release/bundle/deb/*.deb
-            apps/app/src-tauri/target/release/bundle/appimage/*.AppImage
-            apps/app/src-tauri/target/release/bundle/msi/*.msi
-            apps/app/src-tauri/target/release/bundle/nsis/*.exe
+          path: dist-desktop/*
 
   build-android:
     name: Build Tauri Android APK
-    needs: test-and-extensions
+    needs: [resolve-version, test-and-extensions]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -127,16 +187,27 @@ jobs:
           echo "NDK_HOME=$SDK_ROOT/ndk/26.3.11579264" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/26.3.11579264" >> "$GITHUB_ENV"
       - run: pnpm install --frozen-lockfile
+      - name: Sync version from tag (${{ needs.resolve-version.outputs.version }})
+        run: node scripts/sync-version.mjs "${{ needs.resolve-version.outputs.version }}"
       - run: pnpm --filter @notecatcher/app tauri android init --ci
       - run: pnpm --filter @notecatcher/app tauri android build --apk --target aarch64
+      - name: Collect versioned Android APK
+        run: |
+          mkdir -p dist-android
+          VERSION="${{ needs.resolve-version.outputs.version }}"
+          APK="$(find apps/app/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)"
+          if [[ -n "$APK" ]]; then
+            cp -v "$APK" "dist-android/NoteCatcher_${VERSION}_android-arm64.apk"
+          fi
+          ls -lh dist-android/
       - uses: actions/upload-artifact@v6
         with:
           name: notecatcher-android-apk
-          path: apps/app/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: dist-android/*.apk
 
   publish-release:
     name: Publish GitHub Release
-    needs: [test-and-extensions, build-desktop, build-android]
+    needs: [resolve-version, test-and-extensions, build-desktop, build-android]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -166,27 +237,23 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INPUT_TAG: ${{ inputs.release_tag }}
+          TAG: ${{ needs.resolve-version.outputs.tag }}
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+          IS_PRE: ${{ needs.resolve-version.outputs.is_prerelease }}
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-            PRERELEASE_FLAG=""
-            TITLE="NoteCatcher ${TAG}"
-          elif [[ -n "$INPUT_TAG" ]]; then
-            TAG="$INPUT_TAG"
-            PRERELEASE_FLAG=""
-            TITLE="NoteCatcher ${TAG}"
-          else
-            TAG="nightly"
+          PRERELEASE_FLAG=""
+          if [[ "$IS_PRE" == "true" ]]; then
             PRERELEASE_FLAG="--prerelease"
-            TITLE="NoteCatcher Nightly (${GITHUB_SHA::7})"
           fi
 
           if [[ "$TAG" == "nightly" ]]; then
+            TITLE="NoteCatcher ${VERSION} Nightly (${GITHUB_SHA::7})"
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git tag -f "$TAG" "$GITHUB_SHA"
             git push -f origin "refs/tags/${TAG}"
+          else
+            TITLE="NoteCatcher ${TAG}"
           fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then

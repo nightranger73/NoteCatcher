@@ -44,6 +44,9 @@ importers:
       '@codemirror/view':
         specifier: ^6.36.4
         version: 6.44.4
+      '@notecatcher/clipper-core':
+        specifier: workspace:*
+        version: link:../../packages/clipper-core
       '@notecatcher/core':
         specifier: workspace:*
         version: link:../../packages/core

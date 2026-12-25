@@ -9,6 +9,7 @@ import {
   Settings,
   Tag,
 } from 'lucide-react';
+import { decodeDataUri } from '@notecatcher/clipper-core';
 import {
   collectSubtreeNotes,
   computeSha256Hex,
@@ -16,6 +17,7 @@ import {
   createFolder,
   createNoteMeta,
   deleteNode,
+  detectImageMimeType,
   moveNode,
   nowIso,
   renameNode,
@@ -400,6 +402,80 @@ export function App() {
     [catalog.editor.imageAltDefault],
   );
 
+  const handleDownloadRemoteImage = useCallback(async (url: string): Promise<string | null> => {
+    const MAX_BYTES = 15 * 1024 * 1024;
+    let bytes: Uint8Array | null = null;
+    let mimeType: string | null = null;
+
+    if (url.startsWith('data:')) {
+      const decoded = decodeDataUri(url);
+      if (!decoded || decoded.bytes.byteLength === 0 || decoded.bytes.byteLength > MAX_BYTES) {
+        return null;
+      }
+      mimeType = detectImageMimeType(decoded.bytes, decoded.mimeType, url);
+      if (!mimeType) return null;
+      bytes = decoded.bytes;
+    } else if (url.startsWith('http://') || url.startsWith('https://')) {
+      if (isTauriRuntime()) {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const resp = await invoke<{
+          status: number;
+          headers: Record<string, string>;
+          bodyBase64: string;
+        }>('native_http_request', {
+          req: {
+            method: 'GET',
+            url,
+            headers: { Accept: 'image/*,*/*;q=0.8' },
+          },
+        });
+        if (resp.status < 200 || resp.status >= 300 || !resp.bodyBase64) return null;
+        const raw = base64ToBytes(resp.bodyBase64);
+        if (raw.byteLength === 0 || raw.byteLength > MAX_BYTES) return null;
+        const ct = resp.headers['content-type'] ?? resp.headers['Content-Type'] ?? null;
+        mimeType = detectImageMimeType(raw, ct, url);
+        if (!mimeType) return null;
+        bytes = raw;
+      } else {
+        const resp = await fetch(url);
+        if (!resp.ok) return null;
+        const buf = await resp.arrayBuffer();
+        if (buf.byteLength === 0 || buf.byteLength > MAX_BYTES) return null;
+        const raw = new Uint8Array(buf);
+        mimeType = detectImageMimeType(raw, resp.headers.get('content-type'), url);
+        if (!mimeType) return null;
+        bytes = raw;
+      }
+    }
+
+    if (!bytes || !mimeType) return null;
+
+    const { filename, hash } = await storageRef.current.saveAssetBytes(bytes, mimeType);
+    const savedAt = nowIso();
+    const size = bytes.byteLength;
+    const resolvedMime = mimeType;
+    setTree((prev) => {
+      const next: VaultTreeState = {
+        ...prev,
+        updatedAt: savedAt,
+        assets: {
+          ...prev.assets,
+          [filename]: {
+            id: filename,
+            hash,
+            filename,
+            mimeType: resolvedMime,
+            size,
+            createdAt: savedAt,
+          },
+        },
+      };
+      void storageRef.current.saveTree(next);
+      return next;
+    });
+    return filename;
+  }, []);
+
   const resolveAssetUrl = useCallback(
     (filename: string) => storageRef.current.resolveAssetDataUrl(filename),
     [],
@@ -699,6 +775,7 @@ export function App() {
                       value={activeNote.body}
                       onChange={handleBodyChange}
                       onPasteOrDropImage={handlePasteOrDropImage}
+                      onDownloadRemoteImage={handleDownloadRemoteImage}
                     />
                   </div>
                 )}

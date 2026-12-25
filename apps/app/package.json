@@ -20,6 +20,7 @@
     "@codemirror/state": "^6.5.2",
     "@codemirror/theme-one-dark": "^6.1.2",
     "@codemirror/view": "^6.36.4",
+    "@notecatcher/clipper-core": "workspace:*",
     "@notecatcher/core": "workspace:*",
     "@notecatcher/crypto": "workspace:*",
     "@notecatcher/i18n": "workspace:*",

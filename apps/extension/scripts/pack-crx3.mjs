@@ -13,6 +13,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 function encodeVarint(value) {
   const bytes = [];
@@ -112,11 +113,18 @@ export function createCrx3Buffer(zipBytes, keyPair = loadOrGenerateKeyPair()) {
 }
 
 // CLI entry point
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const inputZip = process.argv[2];
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  let inputZip = process.argv[2];
   if (!inputZip) {
-    console.error('Usage: node scripts/pack-crx3.mjs <input.zip> [output.crx]');
-    process.exit(1);
+    const outDir = path.resolve('.output');
+    const match = fs.existsSync(outDir)
+      ? fs.readdirSync(outDir).find((f) => f.endsWith('-chrome.zip'))
+      : null;
+    if (!match) {
+      console.error('Usage: node scripts/pack-crx3.mjs <input.zip> [output.crx]');
+      process.exit(1);
+    }
+    inputZip = path.join(outDir, match);
   }
   const absInput = path.resolve(inputZip);
   const absOutput = process.argv[3]

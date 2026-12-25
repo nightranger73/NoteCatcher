@@ -40,6 +40,8 @@ function resolveUrl(rawUrl: string, baseUrl: string): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) return '';
   if (trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return trimmed;
+  if (trimmed.startsWith('//')) return `https:${trimmed}`;
+  if (!baseUrl) return trimmed;
   try {
     return new URL(trimmed, baseUrl).toString();
   } catch {
@@ -350,4 +352,50 @@ export function decodeDataUri(dataUri: string): DecodedDataUri | null {
     bytes[i] = binary.charCodeAt(i);
   }
   return { mimeType, bytes };
+}
+
+const RICH_HTML_TAG_RE =
+  /<(h[1-6]|strong|b|em|i|a|ul|ol|li|table|blockquote|pre|code|img|del|s|hr|figure)\b/i;
+
+/**
+ * Converts rich `text/html` copied from a web browser into clean GFM Markdown + image URLs.
+ * Returns `null` when the clipboard HTML comes from a code editor (e.g. VS Code / CodeMirror)
+ * or has no semantic formatting tags, so the editor falls back to raw `text/plain`.
+ */
+export function convertClipboardHtmlToMarkdown(
+  rawHtml: string,
+  _plainText?: string,
+): { markdown: string; imageUrls: string[] } | null {
+  if (!rawHtml || !rawHtml.trim()) return null;
+
+  // Detect optional SourceURL from Windows CF_HTML header or <base href="...">
+  const sourceUrlMatch = rawHtml.match(/^\s*SourceURL:(\S+)/im);
+  const baseHrefMatch = rawHtml.match(/<base\b[^>]*href=["']([^"']+)["']/i);
+  const baseUrl = sourceUrlMatch?.[1]?.trim() || baseHrefMatch?.[1]?.trim() || '';
+
+  // Unwrap Windows/Chromium CF_HTML fragment markers if present
+  let fragment = rawHtml;
+  const startIdx = fragment.indexOf('<!--StartFragment-->');
+  const endIdx = fragment.indexOf('<!--EndFragment-->');
+  if (startIdx !== -1 && endIdx > startIdx) {
+    fragment = fragment.slice(startIdx + '<!--StartFragment-->'.length, endIdx);
+  }
+
+  // Skip code-editor syntax-highlighted copies so pasted code or raw Markdown stays intact
+  if (
+    /class=["'][^"']*\bcm-(line|content)\b/i.test(fragment) ||
+    /<meta\b[^>]*name=["']generator["'][^>]*content=["'][^"']*vscode/i.test(rawHtml)
+  ) {
+    return null;
+  }
+
+  // Only convert when genuine rich HTML formatting tags are present
+  if (!RICH_HTML_TAG_RE.test(fragment)) {
+    return null;
+  }
+
+  const { markdown, imageUrls } = htmlToMarkdownWithImages(fragment, baseUrl);
+  if (!markdown) return null;
+
+  return { markdown, imageUrls };
 }

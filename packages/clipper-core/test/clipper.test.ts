@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseHTML } from 'linkedom';
 import {
+  convertClipboardHtmlToMarkdown,
   decodeDataUri,
   extractArticleFromDocument,
   extractHtmlFragment,
@@ -89,5 +90,32 @@ describe('@notecatcher/clipper-core', () => {
     });
     expect(rewritten).toContain('![Hero Banner](assets/hero123.webp)');
     expect(rewritten).toContain('![Linked Photo](assets/photo456.jpg)');
+  });
+
+  it('converts rich browser clipboard HTML to Markdown and ignores plain/code-editor copies', () => {
+    const cfHtml = [
+      'Version:0.9',
+      'SourceURL:https://example.org/blog/post',
+      '<html><body><!--StartFragment-->',
+      '<h2>Titolo Articolo</h2>',
+      '<p>Testo con <strong>grassetto</strong> e <a href="/docs">link relativo</a>.</p>',
+      '<img src="/images/chart.png" alt="Grafico" />',
+      '<!--EndFragment--></body></html>',
+    ].join('\n');
+
+    const res = convertClipboardHtmlToMarkdown(cfHtml, 'Titolo Articolo');
+    expect(res).not.toBeNull();
+    expect(res?.markdown).toContain('## Titolo Articolo');
+    expect(res?.markdown).toContain('**grassetto**');
+    expect(res?.markdown).toContain('[link relativo](https://example.org/docs)');
+    expect(res?.imageUrls).toEqual(['https://example.org/images/chart.png']);
+
+    // Plain unformatted HTML falls back to text/plain (returns null)
+    expect(convertClipboardHtmlToMarkdown('<div><span># Raw markdown *text*</span></div>')).toBeNull();
+
+    // CodeMirror / VS Code copies fall back to text/plain (returns null)
+    expect(
+      convertClipboardHtmlToMarkdown('<div class="cm-line"><b>const</b> x = 1;</div>'),
+    ).toBeNull();
   });
 });
