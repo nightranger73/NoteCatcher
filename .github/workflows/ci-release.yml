@@ -191,14 +191,62 @@ jobs:
         run: node scripts/sync-version.mjs "${{ needs.resolve-version.outputs.version }}"
       - run: pnpm --filter @notecatcher/app tauri android init --ci
       - run: pnpm --filter @notecatcher/app tauri android build --apk --target aarch64
-      - name: Collect versioned Android APK
+      - name: Align, sign & collect versioned Android APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           mkdir -p dist-android
           VERSION="${{ needs.resolve-version.outputs.version }}"
           APK="$(find apps/app/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)"
-          if [[ -n "$APK" ]]; then
-            cp -v "$APK" "dist-android/NoteCatcher_${VERSION}_android-arm64.apk"
+          if [[ -z "$APK" ]]; then
+            echo "Error: no APK found under build/outputs/apk" >&2
+            exit 1
           fi
+
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          ALIGNED_APK="$RUNNER_TEMP/aligned.apk"
+          SIGNED_APK="dist-android/NoteCatcher_${VERSION}_android-arm64.apk"
+          KEYSTORE_PATH="$RUNNER_TEMP/notecatcher-release.jks"
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$APK" "$ALIGNED_APK"
+
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_PATH"
+            KS_PASS="${ANDROID_KEYSTORE_PASSWORD}"
+            KEY_ALIAS="${ANDROID_KEY_ALIAS:-notecatcher}"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
+            echo "Signing APK with repository ANDROID_KEYSTORE_BASE64 (alias=$KEY_ALIAS)"
+          else
+            KS_PASS="notecatcher-ci-keystore"
+            KEY_ALIAS="notecatcher"
+            KEY_PASS="$KS_PASS"
+            keytool -genkeypair \
+              -keystore "$KEYSTORE_PATH" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias "$KEY_ALIAS" \
+              -storepass "$KS_PASS" \
+              -keypass "$KEY_PASS" \
+              -dname "CN=NoteCatcher, OU=OpenSource, O=nightranger73, L=Internet, ST=None, C=US"
+            echo "Signing APK with auto-generated CI certificate (set ANDROID_KEYSTORE_BASE64 secret for in-place upgrades)"
+          fi
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KS_PASS" \
+            --key-pass "pass:$KEY_PASS" \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+
+          "$BUILD_TOOLS/apksigner" verify --verbose "$SIGNED_APK"
+          rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"
           ls -lh dist-android/
       - uses: actions/upload-artifact@v6
         with:
