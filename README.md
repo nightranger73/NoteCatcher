@@ -2,9 +2,13 @@
 
 A multi-platform, hierarchical note-taking application — a lighter alternative to Joplin and Obsidian with encrypted note synchronization and browser extensions.
 
-Built **local-first** for Linux, Windows, and Android, NoteCatcher stores your notes in a tree of standard **Markdown (`.md`)** files with a live editor & preview, **PDF export**, **end-to-end encrypted (AES-256-GCM) Dropbox Sync**, and a **Web Clipper** extension for **Firefox** and **Chrome** that captures full pages or selections complete with images.
+<img width="1920" height="1200" alt="Schermata_20261226_123148" src="https://github.com/user-attachments/assets/7c4319e5-2398-4047-8e2d-312917c7e63c" />
+
+Built for Linux, Windows, and Android, NoteCatcher stores your notes in a tree of standard **Markdown (`.md`)** files with a live editor & preview, **PDF export**, **end-to-end encrypted (AES-256-GCM) Dropbox Sync**, and a **Web Clipper** extension for **Firefox** and **Chrome** that captures full pages or selections complete with images and it sync notes through encrypted storage on DropBox.
 
 Repository: [https://github.com/nightranger73/NoteCatcher](https://github.com/nightranger73/NoteCatcher)
+
+<img width="1410" height="978" alt="Schermata_20261226_121712" src="https://github.com/user-attachments/assets/ddaa629f-2d77-4906-9866-53249277cc9f" />
 
 ## Key Features
 - **Cross-platform**: Linux, Windows, and Android from a single **Tauri v2** + React + TypeScript codebase.
