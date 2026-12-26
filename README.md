@@ -62,11 +62,21 @@ Pre-built browser extensions are published on every **GitHub Release** (and as G
   1. Download `NoteCatcher-WebClipper-<version>-firefox.xpi` from the GitHub Release.
   2. Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and select the `.xpi` file directly (or `apps/extension/.output/firefox-mv2/manifest.json` when building locally). On Firefox Developer Edition / Nightly / LibreWolf with `xpinstall.signatures.required = false`, you can drag and drop the `.xpi` file directly onto Firefox to install it permanently.
 
-## Arch Linux (`PKGBUILD`)
-A VCS `PKGBUILD` is included in [packaging/arch/PKGBUILD](./packaging/arch/PKGBUILD). It builds `notecatcher-git` directly from `https://github.com/nightranger73/NoteCatcher.git`, generates a monotonic `pkgver` from Git tags plus commit count (`<tag>.r<commits>.g<hash>`, e.g. `0.1.0.r12.g1a2b3c4`), and installs:
+## Arch Linux (AUR & `PKGBUILD`)
+NoteCatcher is available on the **Arch User Repository (AUR)** as [`notecatcher-git`](https://aur.archlinux.org/packages/notecatcher-git):
+
+```bash
+yay -S notecatcher-git
+# or
+paru -S notecatcher-git
+```
+
+The VCS `PKGBUILD` is also included in [packaging/arch/PKGBUILD](./packaging/arch/PKGBUILD). It builds `notecatcher-git` directly from `https://github.com/nightranger73/NoteCatcher.git`, generates a monotonic `pkgver` from the latest Git tag plus total progressive commit count (`<tag>.r<commits>.g<hash>`, e.g. `0.2.6.r42.g1a2b3c4`), and installs:
 - `/usr/bin/notecatcher` and desktop launcher + icons,
 - external locale JSON files in `/usr/share/notecatcher/locales/`,
 - unpacked Chrome and Firefox extensions in `/usr/share/notecatcher/extensions/`.
+
+To build manually from this repository:
 
 ```bash
 cd packaging/arch
