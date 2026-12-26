@@ -1,8 +1,8 @@
 # Maintainer: nightranger73 <https://github.com/nightranger73>
 pkgname=notecatcher-git
-pkgver=0.2.2.5.r0.g9cf9636
+pkgver=0.2.6
 pkgrel=1
-pkgdesc="Tree-structured Markdown note-taking app with PDF export, E2EE Dropbox Sync, and Firefox/Chrome Web Clipper"
+pkgdesc="A multi-platform, hierarchical note-taking application — a lighter alternative to Joplin and Obsidian with note synchronization and browser extensions"
 arch=('x86_64' 'aarch64')
 url="https://github.com/nightranger73/NoteCatcher"
 license=('GPL-3.0-only')
@@ -35,13 +35,15 @@ sha256sums=('SKIP')
 
 pkgver() {
   cd "$srcdir/$pkgname"
-  if git describe --long --tags --abbrev=7 >/dev/null 2>&1; then
-    # Produces e.g. 0.1.0.r12.g1a2b3c4 from git tag v0.1.0 + progressive commit count
-    git describe --long --tags --abbrev=7 | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
-  else
-    # Fallback before the first git tag is created: 0.1.0.r<commit_count>.g<hash>
-    printf "0.1.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+  local tag rev hash
+  tag="$(git tag --list --merged HEAD --sort=-v:refname | grep -E '^[vV]?[0-9]+\.' | head -n 1 | sed 's/^[vV]//;s/-/./g')"
+  if [[ -z "$tag" ]]; then
+    tag="0.2.6"
   fi
+  rev="$(git rev-list --count HEAD)"
+  hash="$(git rev-parse --short=7 HEAD)"
+  # Produces e.g. 0.2.5.2.r42.g1a2b3c4 (latest version tag + total progressive commits since repo start)
+  printf "%s.r%s.g%s" "$tag" "$rev" "$hash"
 }
 
 prepare() {

@@ -1,6 +1,7 @@
 {
   "name": "notecatcher-monorepo",
-  "version": "0.1.0",
+  "version": "0.2.6",
+  "description": "A multi-platform, hierarchical note-taking application — a lighter alternative to Joplin and Obsidian with note synchronization and browser extensions",
   "private": true,
   "license": "GPL-3.0-only",
   "homepage": "https://github.com/nightranger73/NoteCatcher",

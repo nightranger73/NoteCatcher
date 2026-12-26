@@ -1,6 +1,8 @@
 # NoteCatcher
 
-A **local-first**, cross-platform note-taking application with a hierarchical **tree structure**, standard **Markdown (`.md`)** files, live editor & preview, **PDF export**, **end-to-end encrypted (AES-256-GCM) Dropbox Sync**, and a **Web Clipper** extension for **Firefox** and **Chrome** that captures full pages or selections complete with images.
+A multi-platform, hierarchical note-taking application — a lighter alternative to Joplin and Obsidian with encrypted note synchronization and browser extensions.
+
+Built **local-first** for Linux, Windows, and Android, NoteCatcher stores your notes in a tree of standard **Markdown (`.md`)** files with a live editor & preview, **PDF export**, **end-to-end encrypted (AES-256-GCM) Dropbox Sync**, and a **Web Clipper** extension for **Firefox** and **Chrome** that captures full pages or selections complete with images.
 
 Repository: [https://github.com/nightranger73/NoteCatcher](https://github.com/nightranger73/NoteCatcher)
 

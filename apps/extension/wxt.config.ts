@@ -10,7 +10,7 @@ export default defineConfig({
     name: 'NoteCatcher Web Clipper',
     description:
       'Capture full web pages or selections as formatted Markdown with images into NoteCatcher (local app or encrypted cloud sync).',
-    version: process.env.NOTECATCHER_EXT_VERSION || '0.1.0',
+    version: process.env.NOTECATCHER_EXT_VERSION || '0.2.6',
     permissions: ['activeTab', 'scripting', 'storage'],
     host_permissions: ['<all_urls>'],
     icons: {

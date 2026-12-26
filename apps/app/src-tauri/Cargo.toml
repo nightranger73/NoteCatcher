@@ -1,7 +1,7 @@
 [package]
 name = "notecatcher-app"
-version = "0.1.0"
-description = "NoteCatcher - Tree-structured Markdown notes with E2EE Dropbox Sync"
+version = "0.2.6"
+description = "A multi-platform, hierarchical note-taking application — a lighter alternative to Joplin and Obsidian with note synchronization and browser extensions"
 authors = ["nightranger73"]
 license = "GPL-3.0-only"
 repository = "https://github.com/nightranger73/NoteCatcher"

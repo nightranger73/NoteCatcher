@@ -373,7 +373,7 @@ async fn native_http_request(req: NativeHttpRequest) -> Result<NativeHttpRespons
         .iter()
         .filter_map(|cert| reqwest::Certificate::from_der(cert.as_ref()).ok());
     let client = reqwest::Client::builder()
-        .user_agent("NoteCatcher/0.1")
+        .user_agent(concat!("NoteCatcher/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(25))
         .tls_certs_only(root_certs)
         .build()
