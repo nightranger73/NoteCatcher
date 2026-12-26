@@ -28,7 +28,7 @@
     "welcomeFolder": "Início Rápido",
     "clipsFolder": "Recortes Web",
     "welcomeNoteTitle": "Bem-vindo ao NoteCatcher",
-    "welcomeNoteBody": "# Bem-vindo ao NoteCatcher\n\n**NoteCatcher** salva suas notas localmente em **Markdown (`.md`)** e sincroniza com segurança via **Dropbox com criptografia de ponta a ponta (AES-256-GCM)**.\n",
+    "welcomeNoteBody": "# Bem-vindo ao NoteCatcher\n\n**NoteCatcher** é um aplicativo multiplataforma de anotações hierárquicas — uma alternativa mais leve ao Joplin e ao Obsidian. Suas notas são salvas em **Markdown (`.md`)** e sincronizadas com segurança entre **Linux, Windows e Android** via **Dropbox com criptografia de ponta a ponta (AES-256-GCM)**.\n\n## Principais recursos\n- [x] **Árvore hierárquica** com pastas aninhadas e **arrastar e soltar** para mover e reordenar\n- [x] **Modo Edição**: visualização limpa por padrão ou visão dividida Markdown + visualização ao vivo\n- [x] **Colagem inteligente**: `Ctrl+V` converte textos da web em Markdown salvando imagens em `assets/` (`Ctrl+Shift+V` cola texto puro)\n- [x] **Sincronização criptografada no Dropbox** (AES-256-GCM) + **pareamento via QR Code** para Android\n- [x] **Extensões de navegador (Web Clipper)** para Firefox e Chrome/Edge/Brave\n- [x] **Exportação em PDF** de uma nota ou de uma pasta inteira com índice automático\n",
     "editMode": "Editar",
     "editModeTitle": "Alternar modo Edição (somente visualização ou visão dividida Markdown + visualização)"
   },

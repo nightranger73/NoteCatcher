@@ -28,7 +28,7 @@
     "welcomeFolder": "빠른 시작",
     "clipsFolder": "웹 클립",
     "welcomeNoteTitle": "NoteCatcher에 오신 것을 환영합니다",
-    "welcomeNoteBody": "# NoteCatcher에 오신 것을 환영합니다\n\n**NoteCatcher**는 노트를 트리 구조의 **Markdown (`.md`)** 파일로 로컬에 저장하고, **Dropbox 종단간 암호화(AES-256-GCM)**로 모든 기기에서 안전하게 동기화합니다.\n",
+    "welcomeNoteBody": "# NoteCatcher에 오신 것을 환영합니다\n\n**NoteCatcher**는 Joplin과 Obsidian의 가벼운 대안이 되는 멀티플랫폼 계층형 노트 앱입니다. 노트는 표준 **Markdown (`.md`)** 파일로 저장되며 **Dropbox 종단간 암호화(AES-256-GCM)**를 통해 **Linux, Windows, Android** 기기 간에 안전하게 동기화됩니다.\n\n## 주요 기능\n- [x] **계층형 트리 구조**: 중첩 폴더 및 **드래그 앤 드롭** 이동·정렬\n- [x] **편집 모드 전환**: 기본 깔끔한 미리보기 또는 Markdown + 실시간 미리보기 분할 화면\n- [x] **스마트 붙여넣기**: `Ctrl+V`로 웹 문서를 Markdown으로 자동 변환하고 이미지를 `assets/`에 로컬 저장 (`Ctrl+Shift+V`는 일반 텍스트)\n- [x] **암호화된 Dropbox 동기화** (AES-256-GCM) + **QR 코드 페어링**으로 Android 태블릿·스마트폰 즉시 연결\n- [x] **브라우저 확장 (Web Clipper)**: Firefox 및 Chrome/Edge/Brave 지원\n- [x] **PDF 내보내기**: 단일 노트 또는 폴더 전체를 목차와 함께 내보내기\n",
     "editMode": "편집 모드",
     "editModeTitle": "편집 모드 전환 (미리보기 전용 또는 Markdown + 미리보기 분할)"
   },

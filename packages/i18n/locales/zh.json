@@ -28,7 +28,7 @@
     "welcomeFolder": "快速开始",
     "clipsFolder": "网页剪藏",
     "welcomeNoteTitle": "欢迎使用 NoteCatcher",
-    "welcomeNoteBody": "# 欢迎使用 NoteCatcher\n\n**NoteCatcher** 将你的笔记以树状 **Markdown (`.md`)** 文件保存在本地，并通过 **Dropbox 端到端加密 (AES-256-GCM)** 在所有设备间安全同步。\n",
+    "welcomeNoteBody": "# 欢迎使用 NoteCatcher\n\n**NoteCatcher** 是一款跨平台的树状笔记应用——Joplin 与 Obsidian 的轻量替代方案。笔记以标准 **Markdown (`.md`)** 保存，并通过 **Dropbox 端到端加密 (AES-256-GCM)** 在 **Linux、Windows 和 Android** 设备间安全同步。\n\n## 核心功能\n- [x] **树状目录结构**：支持嵌套文件夹及**拖放**移动与排序\n- [x] **编辑模式切换**：默认纯净预览，开启后显示 Markdown + 实时预览分屏\n- [x] **智能粘贴**：`Ctrl+V` 将网页富文本自动转为 Markdown 并本地保存图片到 `assets/`（`Ctrl+Shift+V` 粘贴纯文本）\n- [x] **Dropbox 加密同步**（AES-256-GCM）+ **二维码配对**，几秒连接 Android 平板和手机\n- [x] **浏览器扩展 (Web Clipper)**：支持 Firefox 与 Chrome/Edge/Brave 剪藏网页与图片\n- [x] **PDF 导出**：支持单篇笔记或整个文件夹分支带目录导出\n",
     "editMode": "编辑模式",
     "editModeTitle": "切换编辑模式（仅预览，或 Markdown + 预览分屏）"
   },
