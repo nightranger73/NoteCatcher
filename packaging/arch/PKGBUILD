@@ -1,6 +1,6 @@
 # Maintainer: nightranger73 <https://github.com/nightranger73>
 pkgname=notecatcher-git
-pkgver=0.2.5.1.r0.g81faf92
+pkgver=0.2.2.5.r0.g9cf9636
 pkgrel=1
 pkgdesc="Tree-structured Markdown note-taking app with PDF export, E2EE Dropbox Sync, and Firefox/Chrome Web Clipper"
 arch=('x86_64' 'aarch64')

@@ -364,12 +364,18 @@ fn vault_save_exported_file(path: String, content: String) -> Result<(), String>
     fs::write(path, content).map_err(|e| e.to_string())
 }
 
-/// CORS-free native HTTP client for WebDAV (PROPFIND/MKCOL/PUT/GET/DELETE), GitHub API, and Google Drive.
+/// CORS-free native HTTP client (uses compiled-in Mozilla WebPKI roots so Android never panics
+/// in `rustls-platform-verifier-android` when JNI verifier initialization is absent).
 #[tauri::command]
 async fn native_http_request(req: NativeHttpRequest) -> Result<NativeHttpResponse, String> {
     let method = reqwest::Method::from_bytes(req.method.as_bytes()).map_err(|e| e.to_string())?;
+    let root_certs = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .filter_map(|cert| reqwest::Certificate::from_der(cert.as_ref()).ok());
     let client = reqwest::Client::builder()
         .user_agent("NoteCatcher/0.1")
+        .timeout(std::time::Duration::from_secs(25))
+        .tls_certs_only(root_certs)
         .build()
         .map_err(|e| e.to_string())?;
 

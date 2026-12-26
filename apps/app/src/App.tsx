@@ -132,13 +132,18 @@ export function App() {
   useEffect(() => {
     const win = window as unknown as {
       __NC_PENDING_PAIR_TOKEN__?: string;
+      __NC_CONSUMED_PAIR_TOKEN__?: string;
       __NC_HANDLE_PAIR_TOKEN__?: (token: string) => void;
     };
 
     const handleIncomingPair = async (token: string) => {
       if (!token) return;
+      win.__NC_CONSUMED_PAIR_TOKEN__ = token;
       setSettingsOpen(true);
+      setIsAwaitingCode(false);
+      setPendingAuthUrl(null);
       setSyncBusy(true);
+      setCustomSyncStatus(tSettings.statusSyncing);
       try {
         await syncRef.current.importPairingToken(token);
         setCustomAppKey(syncRef.current.getCustomAppKey());
@@ -158,7 +163,7 @@ export function App() {
 
     const onEvent = (e: Event) => {
       const detail = (e as CustomEvent<string>).detail;
-      if (typeof detail === 'string') {
+      if (typeof detail === 'string' && detail !== win.__NC_CONSUMED_PAIR_TOKEN__) {
         void handleIncomingPair(detail);
       }
     };
@@ -171,7 +176,9 @@ export function App() {
     if (win.__NC_PENDING_PAIR_TOKEN__) {
       const queued = win.__NC_PENDING_PAIR_TOKEN__;
       delete win.__NC_PENDING_PAIR_TOKEN__;
-      void handleIncomingPair(queued);
+      if (queued !== win.__NC_CONSUMED_PAIR_TOKEN__) {
+        void handleIncomingPair(queued);
+      }
     }
 
     return () => {
@@ -183,6 +190,7 @@ export function App() {
     tSettings.dropboxAuthError,
     tSettings.dropboxAuthorizedMsg,
     tSettings.statusConnectedLocked,
+    tSettings.statusSyncing,
   ]);
 
   // Restore saved Dropbox encryption session on startup and auto-sync periodically

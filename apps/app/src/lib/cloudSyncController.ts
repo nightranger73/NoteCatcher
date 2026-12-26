@@ -51,10 +51,62 @@ interface NativeHttpResponse {
   bodyBase64: string;
 }
 
+function isAndroidRuntime(): boolean {
+  return typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
+}
+
+async function fetchWithTimeout(req: Parameters<HttpFetcher>[0], timeoutMs = 20_000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    let fetchBody: BodyInit | undefined;
+    if (typeof req.body === 'string') {
+      fetchBody = req.body;
+    } else if (req.body instanceof Uint8Array) {
+      fetchBody = req.body.buffer.slice(
+        req.body.byteOffset,
+        req.body.byteOffset + req.body.byteLength,
+      ) as ArrayBuffer;
+    }
+    const resp = await fetch(req.url, {
+      method: req.method,
+      headers: req.headers,
+      body: fetchBody,
+      signal: controller.signal,
+    });
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    const headers: Record<string, string> = {};
+    resp.headers.forEach((v, k) => {
+      headers[k.toLowerCase()] = v;
+    });
+    return {
+      status: resp.status,
+      ok: resp.ok,
+      headers,
+      bytes: buf,
+      text: () => new TextDecoder().decode(buf),
+      json: <T,>() => JSON.parse(new TextDecoder().decode(buf)) as T,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const tauriNativeHttpFetcher: HttpFetcher = async (req) => {
   if (!isTauriRuntime()) {
     return defaultHttpFetcher(req);
   }
+
+  // On Android, prefer Chromium WebView's native fetch first for Dropbox API v2 (full CORS)
+  // so system proxies/VPNs/certs work cleanly, falling back to Rust native_http_request.
+  if (isAndroidRuntime()) {
+    try {
+      return await fetchWithTimeout(req, 20_000);
+    } catch {
+      // Fall through to Rust native_http_request (now using webpki-root-certs)
+    }
+  }
+
   const { invoke } = await import('@tauri-apps/api/core');
   let bodyBase64: string | undefined;
   if (typeof req.body === 'string') {
@@ -63,7 +115,7 @@ const tauriNativeHttpFetcher: HttpFetcher = async (req) => {
     bodyBase64 = bytesToBase64(req.body);
   }
 
-  const resp = await invoke<NativeHttpResponse>('native_http_request', {
+  const invokePromise = invoke<NativeHttpResponse>('native_http_request', {
     req: {
       method: req.method,
       url: req.url,
@@ -71,6 +123,12 @@ const tauriNativeHttpFetcher: HttpFetcher = async (req) => {
       bodyBase64,
     },
   });
+
+  const timeoutPromise = new Promise<never>((_resolve, reject) =>
+    setTimeout(() => reject(new Error('Network request timed out (25s)')), 25_000),
+  );
+
+  const resp = await Promise.race([invokePromise, timeoutPromise]);
 
   const bytes = base64ToBytes(resp.bodyBase64);
   return {

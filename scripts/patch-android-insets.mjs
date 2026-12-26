@@ -128,10 +128,11 @@ class MainActivity : TauriActivity() {
       return
     }
     val quoted = JSONObject.quote(token)
-    val js = "(function(){if(window.__NC_HANDLE_PAIR_TOKEN__){window.__NC_HANDLE_PAIR_TOKEN__(" +
-      quoted + ");return 'ok';}window.__NC_PENDING_PAIR_TOKEN__=" + quoted +
-      ";window.dispatchEvent(new CustomEvent('notecatcher-pair-token',{detail:" + quoted +
-      "}));return 'queued';})();"
+    val js = "(function(){var t=" + quoted +
+      ";if(window.__NC_CONSUMED_PAIR_TOKEN__===t){return 'ok';}" +
+      "if(window.__NC_HANDLE_PAIR_TOKEN__){window.__NC_CONSUMED_PAIR_TOKEN__=t;window.__NC_HANDLE_PAIR_TOKEN__(t);return 'ok';}" +
+      "window.__NC_PENDING_PAIR_TOKEN__=t;" +
+      "window.dispatchEvent(new CustomEvent('notecatcher-pair-token',{detail:t}));return 'queued';})();"
     webView.evaluateJavascript(js) { result ->
       if (result != null && result.contains("ok")) {
         pendingPairToken = null
