@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Optional release tag (e.g. v0.2.3 or v0.2.2.5; leave empty for rolling nightly pre-release)'
+        description: 'Release tag to publish (e.g. v0.2.6; leave empty to run build without publishing a release)'
         required: false
         type: string
 
@@ -45,13 +45,13 @@ jobs:
             IS_PRE="false"
           else
             LATEST_TAG="$(git tag --list --sort=-v:refname | grep -E '^[vV]?[0-9]+\.' | head -n 1 || true)"
-            TAG="nightly"
+            TAG=""
             VERSION="${LATEST_TAG#v}"
             VERSION="${VERSION#V}"
             if [[ -z "$VERSION" ]]; then
-              VERSION="0.1.0"
+              VERSION="0.2.6"
             fi
-            IS_PRE="true"
+            IS_PRE="false"
           fi
 
           if [[ "$VERSION" == *-* ]]; then
@@ -61,7 +61,7 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
-          echo "Resolved release tag=$TAG version=$VERSION is_prerelease=$IS_PRE"
+          echo "Resolved build tag=${TAG:-<none>} version=$VERSION is_prerelease=$IS_PRE"
 
   test-and-extensions:
     name: Test, Typecheck & Extensions (Chrome + Firefox)
@@ -112,6 +112,7 @@ jobs:
   build-desktop:
     name: Build Tauri Desktop (${{ matrix.platform }})
     needs: [resolve-version, test-and-extensions]
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -160,6 +161,7 @@ jobs:
   build-android:
     name: Build Tauri Android APK
     needs: [resolve-version, test-and-extensions]
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -258,7 +260,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [resolve-version, test-and-extensions, build-desktop, build-android]
-    if: github.event_name != 'pull_request'
+    if: needs.resolve-version.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -296,15 +298,7 @@ jobs:
             PRERELEASE_FLAG="--prerelease"
           fi
 
-          if [[ "$TAG" == "nightly" ]]; then
-            TITLE="NoteCatcher ${VERSION} Nightly (${GITHUB_SHA::7})"
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -f "$TAG" "$GITHUB_SHA"
-            git push -f origin "refs/tags/${TAG}"
-          else
-            TITLE="NoteCatcher ${TAG}"
-          fi
+          TITLE="NoteCatcher ${TAG}"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "$TITLE"
