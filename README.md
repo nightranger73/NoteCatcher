@@ -95,7 +95,7 @@ All UI strings live in standalone external JSON files under `packages/i18n/local
 Switch languages at runtime from **Settings -> Language** in both the app and the browser extension.
 
 ## Dropbox Sync & Android Builds
-- Dropbox Sync setup (end-user guide + maintainer App Key): see [docs/sync-setup.md](./docs/sync-setup.md).
+- Dropbox Sync setup: see [docs/sync-setup.md](./docs/sync-setup.md).
 - Android APK/AAB build instructions: see [docs/android-setup.md](./docs/android-setup.md).
 
 ## License
