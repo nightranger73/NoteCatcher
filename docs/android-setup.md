@@ -19,8 +19,9 @@
 
 ## Initialize & Build APK / AAB
 ```bash
-# Initialize native Android Gradle project (once)
+# Initialize native Android Gradle project (once) and apply system-bar safe-area insets
 pnpm --filter @notecatcher/app tauri android init
+node scripts/patch-android-insets.mjs
 
 # Run on an emulator or USB-connected device
 pnpm --filter @notecatcher/app tauri android dev

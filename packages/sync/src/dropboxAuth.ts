@@ -2,7 +2,7 @@ import { randomBytes, utf8ToBytes } from '@notecatcher/crypto';
 import { defaultHttpFetcher, type HttpFetcher } from './http.ts';
 
 const DROPBOX_AUTH_URL = 'https://www.dropbox.com/oauth2/authorize';
-const DROPBOX_TOKEN_URL = 'https://api.dropbox.com/oauth2/token';
+const DROPBOX_TOKEN_URL = 'https://api.dropboxapi.com/oauth2/token';
 
 /** Public OAuth 2.0 PKCE App Key for NoteCatcher (no client_secret is used). */
 export const DEFAULT_DROPBOX_APP_KEY = 'wzonyxyj7wn3twm';
@@ -45,7 +45,6 @@ export async function startDropboxPkceAuth(appKey: string): Promise<DropboxPkceS
   url.searchParams.set('client_id', trimmed);
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('token_access_type', 'offline');
-  url.searchParams.set('scope', 'files.metadata.read files.content.read files.content.write');
   url.searchParams.set('code_challenge', codeChallenge);
   url.searchParams.set('code_challenge_method', 'S256');
 

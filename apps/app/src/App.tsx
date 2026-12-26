@@ -77,7 +77,10 @@ export function App() {
   // Encrypted Dropbox Sync state
   const [customAppKey, setCustomAppKey] = useState(() => syncRef.current.getCustomAppKey());
   const [isAuthorized, setIsAuthorized] = useState(() => syncRef.current.isAuthorized());
-  const [isAwaitingCode, setIsAwaitingCode] = useState(false);
+  const [isAwaitingCode, setIsAwaitingCode] = useState(() => syncRef.current.isAwaitingCode());
+  const [pendingAuthUrl, setPendingAuthUrl] = useState<string | null>(() =>
+    syncRef.current.getPendingAuthUrl(),
+  );
   const [isUnlocked, setIsUnlocked] = useState(() => syncRef.current.isUnlocked());
   const [syncBusy, setSyncBusy] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(() =>
@@ -124,6 +127,63 @@ export function App() {
   useEffect(() => {
     void loadVault();
   }, [loadVault]);
+
+  // Listen for Android `notecatcher://pair?t=...` QR deep links delivered by MainActivity
+  useEffect(() => {
+    const win = window as unknown as {
+      __NC_PENDING_PAIR_TOKEN__?: string;
+      __NC_HANDLE_PAIR_TOKEN__?: (token: string) => void;
+    };
+
+    const handleIncomingPair = async (token: string) => {
+      if (!token) return;
+      setSettingsOpen(true);
+      setSyncBusy(true);
+      try {
+        await syncRef.current.importPairingToken(token);
+        setCustomAppKey(syncRef.current.getCustomAppKey());
+        setIsAuthorized(true);
+        setIsAwaitingCode(false);
+        setPendingAuthUrl(null);
+        setCustomSyncStatus(tSettings.statusConnectedLocked);
+        showToast(tSettings.dropboxAuthorizedMsg);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : tSettings.dropboxAuthError;
+        setCustomSyncStatus(msg);
+        showToast(msg);
+      } finally {
+        setSyncBusy(false);
+      }
+    };
+
+    const onEvent = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (typeof detail === 'string') {
+        void handleIncomingPair(detail);
+      }
+    };
+
+    win.__NC_HANDLE_PAIR_TOKEN__ = (token: string) => {
+      void handleIncomingPair(token);
+    };
+    window.addEventListener('notecatcher-pair-token', onEvent);
+
+    if (win.__NC_PENDING_PAIR_TOKEN__) {
+      const queued = win.__NC_PENDING_PAIR_TOKEN__;
+      delete win.__NC_PENDING_PAIR_TOKEN__;
+      void handleIncomingPair(queued);
+    }
+
+    return () => {
+      window.removeEventListener('notecatcher-pair-token', onEvent);
+      delete win.__NC_HANDLE_PAIR_TOKEN__;
+    };
+  }, [
+    showToast,
+    tSettings.dropboxAuthError,
+    tSettings.dropboxAuthorizedMsg,
+    tSettings.statusConnectedLocked,
+  ]);
 
   // Restore saved Dropbox encryption session on startup and auto-sync periodically
   useEffect(() => {
@@ -815,13 +875,15 @@ export function App() {
           },
           isAuthorized,
           isAwaitingCode,
+          pendingAuthUrl,
           isUnlocked,
           syncStatus,
           lastSyncedAt,
           syncBusy,
           onBeginDropboxAuth: async () => {
             try {
-              await syncRef.current.beginAuthorization();
+              const authUrl = await syncRef.current.beginAuthorization();
+              setPendingAuthUrl(authUrl);
               setIsAwaitingCode(true);
               setCustomSyncStatus(tSettings.statusAwaitingCode);
             } catch (err) {
@@ -836,6 +898,23 @@ export function App() {
               await syncRef.current.completeAuthorization(code);
               setIsAuthorized(true);
               setIsAwaitingCode(false);
+              setPendingAuthUrl(null);
+              setCustomSyncStatus(tSettings.statusConnectedLocked);
+              showToast(tSettings.dropboxAuthorizedMsg);
+            } finally {
+              setSyncBusy(false);
+            }
+          },
+          onExportPairingToken: () => syncRef.current.exportPairingToken(),
+          onExportPairingQrUri: () => syncRef.current.exportPairingQrUri(),
+          onImportPairingToken: async (token) => {
+            setSyncBusy(true);
+            try {
+              await syncRef.current.importPairingToken(token);
+              setCustomAppKey(syncRef.current.getCustomAppKey());
+              setIsAuthorized(true);
+              setIsAwaitingCode(false);
+              setPendingAuthUrl(null);
               setCustomSyncStatus(tSettings.statusConnectedLocked);
               showToast(tSettings.dropboxAuthorizedMsg);
             } finally {
@@ -846,6 +925,7 @@ export function App() {
             syncRef.current.disconnect();
             setIsAuthorized(false);
             setIsAwaitingCode(false);
+            setPendingAuthUrl(null);
             setIsUnlocked(false);
             setLastSyncedAt(null);
             setCustomSyncStatus(tSettings.statusDisconnected);

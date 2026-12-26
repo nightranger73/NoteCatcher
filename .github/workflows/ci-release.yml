@@ -190,6 +190,8 @@ jobs:
       - name: Sync version from tag (${{ needs.resolve-version.outputs.version }})
         run: node scripts/sync-version.mjs "${{ needs.resolve-version.outputs.version }}"
       - run: pnpm --filter @notecatcher/app tauri android init --ci
+      - name: Patch Android system bar & IME window insets
+        run: node scripts/patch-android-insets.mjs
       - run: pnpm --filter @notecatcher/app tauri android build --apk --target aarch64
       - name: Align, sign & collect versioned Android APK
         env:

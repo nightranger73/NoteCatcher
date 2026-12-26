@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  Camera,
   Check,
   Cloud,
   Copy,
@@ -9,13 +10,16 @@ import {
   KeyRound,
   Lock,
   Monitor,
+  QrCode,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   X,
 } from 'lucide-react';
 import { SUPPORTED_LOCALES, type LocaleCode } from '@notecatcher/i18n';
 import type { BridgeInfo } from '../lib/vaultStorage.ts';
 import { useI18n } from '../lib/i18n.tsx';
+import { decodeQrFromImageFile, generatePairingQrDataUrl } from '../lib/qrPairing.ts';
 
 export interface DesktopPrefs {
   supported: boolean;
@@ -31,12 +35,16 @@ export interface SyncUiProps {
   onCustomAppKeyChange: (val: string) => void;
   isAuthorized: boolean;
   isAwaitingCode: boolean;
+  pendingAuthUrl: string | null;
   isUnlocked: boolean;
   syncStatus: string;
   lastSyncedAt: string | null;
   syncBusy: boolean;
   onBeginDropboxAuth: () => Promise<void>;
   onCompleteDropboxAuth: (code: string) => Promise<void>;
+  onExportPairingToken: () => string;
+  onExportPairingQrUri: () => string;
+  onImportPairingToken: (token: string) => Promise<void>;
   onDisconnect: () => void;
   onUnlockOrCreateVault: (password: string) => Promise<void>;
   onChangePassword: (currentPassword: string, newPassword: string) => Promise<void>;
@@ -65,12 +73,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const { locale, setLocale, catalog, intlTag, fmt } = useI18n();
   const t = catalog.settings;
   const [copied, setCopied] = useState(false);
+  const [copiedAuthUrl, setCopiedAuthUrl] = useState(false);
+  const [copiedPairToken, setCopiedPairToken] = useState(false);
+  const [showQrCode, setShowQrCode] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [scanningQr, setScanningQr] = useState(false);
+  const [showImportPair, setShowImportPair] = useState(false);
+  const [pairTokenInput, setPairTokenInput] = useState('');
   const [authCode, setAuthCode] = useState('');
   const [masterPass, setMasterPass] = useState('');
   const [oldPass, setOldPass] = useState('');
   const [newPass, setNewPass] = useState('');
   const [showAdvancedKey, setShowAdvancedKey] = useState(!sync.hasBuiltInAppKey);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const qrFileInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!open) return null;
 
@@ -79,6 +95,77 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     await navigator.clipboard.writeText(bridgeInfo.token);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
+  };
+
+  const copyAuthUrl = async () => {
+    if (!sync.pendingAuthUrl) return;
+    await navigator.clipboard.writeText(sync.pendingAuthUrl);
+    setCopiedAuthUrl(true);
+    setTimeout(() => setCopiedAuthUrl(false), 1800);
+  };
+
+  const togglePairingQr = async () => {
+    setFeedback(null);
+    if (showQrCode) {
+      setShowQrCode(false);
+      return;
+    }
+    try {
+      const uri = sync.onExportPairingQrUri();
+      const dataUrl = await generatePairingQrDataUrl(uri);
+      setQrDataUrl(dataUrl);
+      setShowQrCode(true);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : t.dropboxAuthError);
+    }
+  };
+
+  const handleQrFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setFeedback(t.scanningQr);
+    setScanningQr(true);
+    try {
+      const decoded = await decodeQrFromImageFile(file);
+      if (!decoded) {
+        setFeedback(t.qrDecodeError);
+        return;
+      }
+      await sync.onImportPairingToken(decoded);
+      setShowImportPair(false);
+      setFeedback(t.dropboxAuthorizedMsg);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : t.dropboxAuthError);
+    } finally {
+      setScanningQr(false);
+    }
+  };
+
+  const copyPairingToken = async () => {
+    setFeedback(null);
+    try {
+      const token = sync.onExportPairingToken();
+      await navigator.clipboard.writeText(token);
+      setCopiedPairToken(true);
+      setFeedback(t.pairTokenCopied);
+      setTimeout(() => setCopiedPairToken(false), 2200);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : t.dropboxAuthError);
+    }
+  };
+
+  const handleImportPairingToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    try {
+      await sync.onImportPairingToken(pairTokenInput);
+      setPairTokenInput('');
+      setShowImportPair(false);
+      setFeedback(t.dropboxAuthorizedMsg);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : t.dropboxAuthError);
+    }
   };
 
   const handleCompleteCode = async (e: React.FormEvent) => {
@@ -277,17 +364,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {!sync.isAuthorized ? (
               <div className="space-y-3">
-                <button
-                  disabled={!sync.effectiveAppKey || sync.syncBusy}
-                  onClick={() => {
-                    setFeedback(null);
-                    void sync.onBeginDropboxAuth();
-                  }}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm font-medium text-white"
-                >
-                  <ExternalLink className="w-4 h-4" />
-                  {t.connectDropboxBtn}
-                </button>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    disabled={!sync.effectiveAppKey || sync.syncBusy || scanningQr}
+                    onClick={() => {
+                      setFeedback(null);
+                      void sync.onBeginDropboxAuth();
+                    }}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm font-medium text-white"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    {t.connectDropboxBtn}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sync.syncBusy || scanningQr}
+                    onClick={() => qrFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-md bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-sm font-medium text-white"
+                  >
+                    <Camera className="w-4 h-4" />
+                    {scanningQr ? t.scanningQr : t.scanQrBtn}
+                  </button>
+                  <input
+                    ref={qrFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={(e) => void handleQrFileSelected(e)}
+                    className="hidden"
+                  />
+                  {sync.isAwaitingCode && sync.pendingAuthUrl && (
+                    <button
+                      type="button"
+                      onClick={() => void copyAuthUrl()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-md bg-slate-800 hover:bg-slate-700 text-sm text-slate-200"
+                    >
+                      {copiedAuthUrl ? (
+                        <Check className="w-4 h-4 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-4 h-4" />
+                      )}
+                      {copiedAuthUrl ? t.copied : t.copyAuthUrlBtn}
+                    </button>
+                  )}
+                </div>
 
                 {sync.isAwaitingCode && (
                   <form
@@ -314,28 +434,102 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </form>
                 )}
+
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowImportPair((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-sm text-sky-400 hover:text-sky-300"
+                  >
+                    <Smartphone className="w-4 h-4" />
+                    {t.importPairToggle}
+                  </button>
+                  {showImportPair && (
+                    <form
+                      onSubmit={handleImportPairingToken}
+                      className="mt-2.5 p-3.5 rounded-lg bg-slate-950 border border-sky-500/30 space-y-2.5"
+                    >
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          required
+                          value={pairTokenInput}
+                          onChange={(e) => setPairTokenInput(e.target.value)}
+                          placeholder={t.importPairPlaceholder}
+                          className="flex-1 bg-slate-900 border border-slate-700 rounded-md px-3.5 py-2 text-sm text-white outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={sync.syncBusy || !pairTokenInput.trim()}
+                          className="px-4 py-2 rounded-md bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-sm font-medium text-white shrink-0"
+                        >
+                          {t.importPairBtn}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
               </div>
             ) : (
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="inline-flex items-center gap-1.5 text-sm text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-3 py-1.5 rounded-full">
-                  <ShieldCheck className="w-4 h-4" /> {t.dropboxConnected}
-                </span>
-                {sync.isUnlocked && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="inline-flex items-center gap-1.5 text-sm text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-3 py-1.5 rounded-full">
+                    <ShieldCheck className="w-4 h-4" /> {t.dropboxConnected}
+                  </span>
+                  {sync.isUnlocked && (
+                    <button
+                      disabled={sync.syncBusy}
+                      onClick={() => void sync.onSyncNow()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm text-white"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${sync.syncBusy ? 'animate-spin' : ''}`} />
+                      {t.syncNow}
+                    </button>
+                  )}
                   <button
-                    disabled={sync.syncBusy}
-                    onClick={() => void sync.onSyncNow()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm text-white"
+                    type="button"
+                    onClick={() => void togglePairingQr()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-sm text-sky-300"
                   >
-                    <RefreshCw className={`w-4 h-4 ${sync.syncBusy ? 'animate-spin' : ''}`} />
-                    {t.syncNow}
+                    <QrCode className="w-4 h-4" />
+                    {showQrCode ? t.hideQrBtn : t.showQrBtn}
                   </button>
+                  <button
+                    onClick={() => {
+                      setShowQrCode(false);
+                      setQrDataUrl(null);
+                      sync.onDisconnect();
+                    }}
+                    className="px-3.5 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-sm text-slate-300"
+                  >
+                    {t.disconnect}
+                  </button>
+                </div>
+
+                {showQrCode && qrDataUrl && (
+                  <div className="p-4 rounded-lg bg-slate-950 border border-sky-500/40 flex flex-col sm:flex-row items-center gap-4">
+                    <img
+                      src={qrDataUrl}
+                      alt="NoteCatcher Pairing QR"
+                      className="w-56 h-56 rounded-lg bg-white p-2 shrink-0 shadow-lg"
+                    />
+                    <div className="space-y-3 text-center sm:text-left">
+                      <p className="text-sm text-slate-200 leading-relaxed">{t.qrPairHint}</p>
+                      <button
+                        type="button"
+                        onClick={() => void copyPairingToken()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-sm text-slate-200"
+                      >
+                        {copiedPairToken ? (
+                          <Check className="w-4 h-4 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-4 h-4" />
+                        )}
+                        {copiedPairToken ? t.copied : t.copyPairTokenBtn}
+                      </button>
+                    </div>
+                  </div>
                 )}
-                <button
-                  onClick={sync.onDisconnect}
-                  className="px-3.5 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-sm text-slate-300"
-                >
-                  {t.disconnect}
-                </button>
               </div>
             )}
 

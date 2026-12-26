@@ -1,5 +1,11 @@
 import type { VaultTreeState } from '@notecatcher/core';
-import { base64ToBytes, bytesToBase64, utf8ToBytes, type VaultSession } from '@notecatcher/crypto';
+import {
+  base64ToBytes,
+  bytesToBase64,
+  bytesToUtf8,
+  utf8ToBytes,
+  type VaultSession,
+} from '@notecatcher/crypto';
 import {
   DEFAULT_DROPBOX_APP_KEY,
   DropboxVaultTransport,
@@ -22,8 +28,16 @@ const BUILTIN_DROPBOX_APP_KEY =
 
 const APP_KEY_STORAGE = 'nc:dropbox:appKey:v1';
 const TOKENS_STORAGE = 'nc:dropbox:tokens:v1';
+const PKCE_STORAGE = 'nc:dropbox:pkce:v1';
 const SYNC_STATE_STORAGE = 'nc:dropbox:state:v1';
 const SESSION_CACHE_STORAGE = 'nc:dropbox:session:v1';
+const PAIRING_TOKEN_PREFIX = 'ncpair1:';
+
+interface DevicePairingPayload {
+  v: 1;
+  appKey: string;
+  refreshToken: string;
+}
 
 interface CachedVaultKey {
   vaultId: string;
@@ -89,6 +103,18 @@ export class CloudSyncController {
       }
     }
 
+    const rawPkce = localStorage.getItem(PKCE_STORAGE);
+    if (rawPkce) {
+      try {
+        const parsed = JSON.parse(rawPkce) as DropboxPkceSession;
+        if (parsed?.codeVerifier && parsed?.authUrl) {
+          this.pendingPkce = parsed;
+        }
+      } catch {
+        this.pendingPkce = null;
+      }
+    }
+
     const rawState = localStorage.getItem(SYNC_STATE_STORAGE);
     if (rawState) {
       try {
@@ -127,6 +153,10 @@ export class CloudSyncController {
 
   isAwaitingCode(): boolean {
     return Boolean(this.pendingPkce);
+  }
+
+  getPendingAuthUrl(): string | null {
+    return this.pendingPkce?.authUrl ?? null;
   }
 
   async restoreSavedSession(): Promise<boolean> {
@@ -185,10 +215,20 @@ export class CloudSyncController {
     }
     const pkce = await startDropboxPkceAuth(appKey);
     this.pendingPkce = pkce;
+    localStorage.setItem(PKCE_STORAGE, JSON.stringify(pkce));
 
     if (isTauriRuntime()) {
       const { openUrl } = await import('@tauri-apps/plugin-opener');
-      await openUrl(pkce.authUrl);
+      const isAndroid = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
+      if (isAndroid) {
+        try {
+          await openUrl(pkce.authUrl, 'inAppBrowser');
+        } catch {
+          await openUrl(pkce.authUrl);
+        }
+      } else {
+        await openUrl(pkce.authUrl);
+      }
     } else {
       window.open(pkce.authUrl, '_blank', 'noopener,noreferrer');
     }
@@ -212,7 +252,84 @@ export class CloudSyncController {
     });
     this.tokens = tokens;
     this.pendingPkce = null;
+    localStorage.removeItem(PKCE_STORAGE);
     localStorage.setItem(TOKENS_STORAGE, JSON.stringify(tokens));
+  }
+
+  /**
+   * Exports a compact pairing token so another device (e.g. Android tablet) can connect
+   * to the same Dropbox vault without opening a mobile browser OAuth flow.
+   */
+  exportPairingToken(): string {
+    if (!this.tokens?.refreshToken) {
+      throw new Error('Connect to Dropbox first');
+    }
+    const payload: DevicePairingPayload = {
+      v: 1,
+      appKey: this.getAppKey(),
+      refreshToken: this.tokens.refreshToken,
+    };
+    const b64 = bytesToBase64(utf8ToBytes(JSON.stringify(payload)))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    return `${PAIRING_TOKEN_PREFIX}${b64}`;
+  }
+
+  /**
+   * Exports a deep-link pairing URI suitable for QR code scanning on Android/smartphones.
+   */
+  exportPairingQrUri(): string {
+    return `notecatcher://pair?t=${encodeURIComponent(this.exportPairingToken())}`;
+  }
+
+  /**
+   * Imports a pairing token (raw `ncpair1:...` or scanned `notecatcher://pair?t=ncpair1:...` URI)
+   * exported from another NoteCatcher device and verifies it with Dropbox.
+   */
+  async importPairingToken(rawToken: string): Promise<void> {
+    let extracted = rawToken.trim();
+    if (/^notecatcher:\/\/pair/i.test(extracted)) {
+      try {
+        const parsedUrl = new URL(extracted);
+        extracted = parsedUrl.searchParams.get('t') ?? extracted;
+      } catch {
+        // Fall through to prefix match
+      }
+    }
+    const cleaned = extracted.trim().replace(/\s+/g, '');
+    if (!cleaned.startsWith(PAIRING_TOKEN_PREFIX)) {
+      throw new Error('Invalid pairing token (must start with ncpair1:)');
+    }
+    let payload: DevicePairingPayload;
+    try {
+      const b64url = cleaned.slice(PAIRING_TOKEN_PREFIX.length);
+      const b64 = b64url.replace(/-/g, '+').replace(/_/g, '/');
+      const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      payload = JSON.parse(bytesToUtf8(base64ToBytes(padded))) as DevicePairingPayload;
+    } catch {
+      throw new Error('Malformed pairing token');
+    }
+    if (payload?.v !== 1 || !payload.appKey?.trim() || !payload.refreshToken?.trim()) {
+      throw new Error('Incomplete pairing token');
+    }
+
+    const appKey = payload.appKey.trim();
+    const refreshed = await refreshDropboxAccessToken({
+      appKey,
+      refreshToken: payload.refreshToken.trim(),
+      fetcher: tauriNativeHttpFetcher,
+    });
+
+    if (appKey !== BUILTIN_DROPBOX_APP_KEY) {
+      this.setCustomAppKey(appKey);
+    } else {
+      this.setCustomAppKey('');
+    }
+    this.tokens = refreshed;
+    this.pendingPkce = null;
+    localStorage.removeItem(PKCE_STORAGE);
+    localStorage.setItem(TOKENS_STORAGE, JSON.stringify(refreshed));
   }
 
   disconnect(): void {
@@ -222,6 +339,7 @@ export class CloudSyncController {
     this.vaultRoot = null;
     this.syncState = null;
     localStorage.removeItem(TOKENS_STORAGE);
+    localStorage.removeItem(PKCE_STORAGE);
     localStorage.removeItem(SYNC_STATE_STORAGE);
     localStorage.removeItem(SESSION_CACHE_STORAGE);
   }
