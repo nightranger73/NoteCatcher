@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
@@ -17,6 +17,7 @@ import {
   Link,
   List,
   Quote,
+  Strikethrough,
   Table,
 } from 'lucide-react';
 import { useI18n } from '../lib/i18n.tsx';
@@ -41,6 +42,9 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   const placeholderCompartmentRef = useRef(new Compartment());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const forcePlainPasteRef = useRef(false);
+  const [tableHelperOpen, setTableHelperOpen] = useState(false);
+  const [tableRows, setTableRows] = useState(3);
+  const [tableCols, setTableCols] = useState(3);
   const onChangeRef = useRef(onChange);
   const onImageRef = useRef(onPasteOrDropImage);
   const onDownloadImageRef = useRef(onDownloadRemoteImage);
@@ -228,6 +232,44 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     view.focus();
   };
 
+  const buildNumberedMarkdownTable = (rowsInput: number, colsInput: number): string => {
+    const rows = Math.max(2, Math.min(30, Math.floor(rowsInput || 2)));
+    const cols = Math.max(1, Math.min(15, Math.floor(colsInput || 1)));
+    let cellNum = 1;
+    const makeRow = () => {
+      const cells: string[] = [];
+      for (let c = 0; c < cols; c++) {
+        cells.push(String(cellNum++));
+      }
+      return `| ${cells.join(' | ')} |`;
+    };
+    const header = makeRow();
+    const divider = `| ${Array(cols).fill('---').join(' | ')} |`;
+    const bodyRows: string[] = [];
+    for (let r = 1; r < rows; r++) {
+      bodyRows.push(makeRow());
+    }
+    return [header, divider, ...bodyRows].join('\n');
+  };
+
+  const handleInsertTable = (e: React.FormEvent) => {
+    e.preventDefault();
+    const view = viewRef.current;
+    if (!view) return;
+    const tableMd = buildNumberedMarkdownTable(tableRows, tableCols);
+    const { from, to } = view.state.selection.main;
+    const beforeChar = from > 0 ? view.state.sliceDoc(from - 1, from) : '';
+    const prefix = beforeChar && beforeChar !== '\n' ? '\n\n' : '\n';
+    const insert = `${prefix}${tableMd}\n\n`;
+    const firstCellStart = from + prefix.length + 2; // position right at "1"
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: { anchor: firstCellStart, head: firstCellStart + 1 },
+    });
+    setTableHelperOpen(false);
+    view.focus();
+  };
+
   const handleManualImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !viewRef.current) return;
@@ -266,6 +308,13 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           <Italic className="w-4 h-4" />
         </button>
         <button
+          title={t.strikethrough}
+          onClick={() => wrapSelection('~~', '~~', t.defaultStrikethrough)}
+          className="p-1.5 rounded hover:bg-slate-800 text-slate-300"
+        >
+          <Strikethrough className="w-4 h-4" />
+        </button>
+        <button
           title={t.code}
           onClick={() => wrapSelection('`', '`', t.defaultCode)}
           className="p-1.5 rounded hover:bg-slate-800 text-slate-300"
@@ -301,9 +350,13 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           <Link className="w-4 h-4" />
         </button>
         <button
-          title={t.table}
-          onClick={() => wrapSelection(t.tableTemplate)}
-          className="p-1.5 rounded hover:bg-slate-800 text-slate-300"
+          title={t.tableBuilderTitle}
+          onClick={() => setTableHelperOpen((v) => !v)}
+          className={`p-1.5 rounded transition-colors ${
+            tableHelperOpen
+              ? 'bg-indigo-600 text-white'
+              : 'hover:bg-slate-800 text-slate-300'
+          }`}
         >
           <Table className="w-4 h-4" />
         </button>
@@ -324,6 +377,66 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           className="hidden"
         />
       </div>
+
+      {tableHelperOpen && (
+        <form
+          onSubmit={handleInsertTable}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setTableHelperOpen(false);
+              viewRef.current?.focus();
+            }
+          }}
+          className="flex flex-wrap items-center gap-3 px-3 py-2 bg-slate-900/95 border-b border-indigo-500/40 text-sm text-slate-200 shrink-0"
+        >
+          <span className="font-medium text-indigo-300 flex items-center gap-1.5">
+            <Table className="w-4 h-4" />
+            {t.tableBuilderTitle}
+          </span>
+          <label className="flex items-center gap-1.5">
+            <span className="text-slate-400">{t.tableRows}</span>
+            <input
+              type="number"
+              min={2}
+              max={30}
+              value={tableRows}
+              onChange={(e) => setTableRows(Number(e.target.value))}
+              autoFocus
+              className="w-16 bg-slate-950 border border-slate-700 focus:border-indigo-500 rounded px-2 py-1 text-sm text-white outline-none"
+            />
+          </label>
+          <span className="text-slate-500">×</span>
+          <label className="flex items-center gap-1.5">
+            <span className="text-slate-400">{t.tableCols}</span>
+            <input
+              type="number"
+              min={1}
+              max={15}
+              value={tableCols}
+              onChange={(e) => setTableCols(Number(e.target.value))}
+              className="w-16 bg-slate-950 border border-slate-700 focus:border-indigo-500 rounded px-2 py-1 text-sm text-white outline-none"
+            />
+          </label>
+          <div className="flex items-center gap-1.5 ml-auto sm:ml-1">
+            <button
+              type="submit"
+              className="px-3 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium"
+            >
+              {t.insertTableBtn}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTableHelperOpen(false);
+                viewRef.current?.focus();
+              }}
+              className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm"
+            >
+              {t.cancelBtn}
+            </button>
+          </div>
+        </form>
+      )}
 
       <div ref={containerRef} className="flex-1 overflow-y-auto" />
     </div>

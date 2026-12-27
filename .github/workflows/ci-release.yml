@@ -49,7 +49,7 @@ jobs:
             VERSION="${LATEST_TAG#v}"
             VERSION="${VERSION#V}"
             if [[ -z "$VERSION" ]]; then
-              VERSION="0.2.6"
+              VERSION="0.2.7"
             fi
             IS_PRE="false"
           fi
@@ -140,18 +140,44 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Sync version from tag (${{ needs.resolve-version.outputs.version }})
         run: node scripts/sync-version.mjs "${{ needs.resolve-version.outputs.version }}"
-      - run: pnpm --filter @notecatcher/app tauri build
-      - name: Collect versioned desktop packages
+      - name: Build Linux packages (DEB, AppImage, Fedora RPM, openSUSE RPM)
+        if: matrix.platform == 'linux'
         shell: bash
         run: |
+          set -euo pipefail
+          VERSION="${{ needs.resolve-version.outputs.version }}"
           mkdir -p dist-desktop
-          find apps/app/src-tauri/target/release/bundle -type f \( \
-            -name '*.deb' -o \
-            -name '*.AppImage' -o \
-            -name '*.msi' -o \
-            -name '*.exe' \
-          \) -exec cp -v {} dist-desktop/ \;
-          node scripts/sync-version.mjs --normalize-dir "${{ needs.resolve-version.outputs.version }}" dist-desktop
+
+          # 1. Build Debian .deb + .AppImage
+          pnpm --filter @notecatcher/app tauri build --bundles deb,appimage
+          find apps/app/src-tauri/target/release/bundle/deb -maxdepth 1 -type f -name '*.deb' -exec cp -v {} dist-desktop/ \;
+          find apps/app/src-tauri/target/release/bundle/appimage -maxdepth 1 -type f -iname '*.AppImage' ! -iname 'linuxdeploy*' ! -iname 'appimagetool*' -exec cp -v {} dist-desktop/ \;
+
+          # 2. Build Fedora .rpm (reuses compiled binary & frontend)
+          rm -rf apps/app/src-tauri/target/release/bundle/rpm
+          pnpm --filter @notecatcher/app tauri build --bundles rpm --config "$GITHUB_WORKSPACE/packaging/linux/tauri.fedora.conf.json"
+          FEDORA_RPM="$(find apps/app/src-tauri/target/release/bundle/rpm -maxdepth 1 -type f -name '*.rpm' | head -n 1)"
+          cp -v "$FEDORA_RPM" "dist-desktop/NoteCatcher_${VERSION}_fedora.x86_64.rpm"
+
+          # 3. Build openSUSE .rpm (reuses compiled binary & frontend)
+          rm -rf apps/app/src-tauri/target/release/bundle/rpm
+          pnpm --filter @notecatcher/app tauri build --bundles rpm --config "$GITHUB_WORKSPACE/packaging/linux/tauri.opensuse.conf.json"
+          OPENSUSE_RPM="$(find apps/app/src-tauri/target/release/bundle/rpm -maxdepth 1 -type f -name '*.rpm' | head -n 1)"
+          cp -v "$OPENSUSE_RPM" "dist-desktop/NoteCatcher_${VERSION}_opensuse.x86_64.rpm"
+
+          node scripts/sync-version.mjs --normalize-dir "$VERSION" dist-desktop
+          ls -lh dist-desktop/
+      - name: Build Windows packages (NSIS .exe + MSI)
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.resolve-version.outputs.version }}"
+          mkdir -p dist-desktop
+          pnpm --filter @notecatcher/app tauri build
+          find apps/app/src-tauri/target/release/bundle/msi -maxdepth 1 -type f -name '*.msi' -exec cp -v {} dist-desktop/ \;
+          find apps/app/src-tauri/target/release/bundle/nsis -maxdepth 1 -type f -name '*.exe' -exec cp -v {} dist-desktop/ \;
+          node scripts/sync-version.mjs --normalize-dir "$VERSION" dist-desktop
           ls -lh dist-desktop/
       - uses: actions/upload-artifact@v6
         with:
@@ -275,6 +301,7 @@ jobs:
           mkdir -p release-files
           find downloaded-artifacts -type f \( \
             -name '*.deb' -o \
+            -name '*.rpm' -o \
             -name '*.AppImage' -o \
             -name '*.msi' -o \
             -name '*.exe' -o \
@@ -282,7 +309,7 @@ jobs:
             -name '*.zip' -o \
             -name '*.crx' -o \
             -name '*.xpi' \
-          \) ! -name '*-sources.zip' -exec cp -v {} release-files/ \;
+          \) ! -name '*-sources.zip' ! -iname 'linuxdeploy*' ! -iname 'appimagetool*' -exec cp -v {} release-files/ \;
           (cd release-files && sha256sum * > SHA256SUMS.txt)
           ls -lh release-files/
 

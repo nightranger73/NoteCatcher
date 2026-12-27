@@ -68,7 +68,14 @@
     "defaultTask": "Tâche",
     "defaultLinkText": "texte du lien",
     "tableTemplate": "\n| Colonne 1 | Colonne 2 |\n| --- | --- |\n| Valeur 1 | Valeur 2 |\n",
-    "imageAltDefault": "image"
+    "imageAltDefault": "image",
+    "strikethrough": "Barré",
+    "defaultStrikethrough": "texte barré",
+    "tableBuilderTitle": "Insérer un tableau",
+    "tableRows": "Lignes",
+    "tableCols": "Colonnes",
+    "insertTableBtn": "Insérer",
+    "cancelBtn": "Annuler"
   },
   "settings": {
     "title": "Paramètres NoteCatcher",

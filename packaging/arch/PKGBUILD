@@ -1,6 +1,6 @@
 # Maintainer: nightranger73 <https://github.com/nightranger73>
 pkgname=notecatcher-git
-pkgver=0.2.6
+pkgver=0.2.7
 pkgrel=1
 pkgdesc="A multi-platform, hierarchical note-taking application — a lighter alternative to Joplin and Obsidian with note synchronization and browser extensions"
 arch=('x86_64' 'aarch64')
@@ -38,7 +38,7 @@ pkgver() {
   local tag rev hash
   tag="$(git tag --list --merged HEAD --sort=-v:refname | grep -E '^[vV]?[0-9]+\.' | head -n 1 | sed 's/^[vV]//;s/-/./g')"
   if [[ -z "$tag" ]]; then
-    tag="0.2.6"
+    tag="0.2.7"
   fi
   rev="$(git rev-list --count HEAD)"
   hash="$(git rev-parse --short=7 HEAD)"

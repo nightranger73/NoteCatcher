@@ -68,7 +68,14 @@
     "defaultTask": "할 일",
     "defaultLinkText": "링크 텍스트",
     "tableTemplate": "\n| 열 1 | 열 2 |\n| --- | --- |\n| 값 1 | 값 2 |\n",
-    "imageAltDefault": "이미지"
+    "imageAltDefault": "이미지",
+    "strikethrough": "취소선",
+    "defaultStrikethrough": "취소선 텍스트",
+    "tableBuilderTitle": "표 삽입",
+    "tableRows": "행",
+    "tableCols": "열",
+    "insertTableBtn": "삽입",
+    "cancelBtn": "취소"
   },
   "settings": {
     "title": "NoteCatcher 설정",

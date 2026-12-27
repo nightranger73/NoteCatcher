@@ -68,7 +68,14 @@
     "defaultTask": "待办事项",
     "defaultLinkText": "链接文字",
     "tableTemplate": "\n| 列 1 | 列 2 |\n| --- | --- |\n| 值 1 | 值 2 |\n",
-    "imageAltDefault": "图片"
+    "imageAltDefault": "图片",
+    "strikethrough": "删除线",
+    "defaultStrikethrough": "删除线文字",
+    "tableBuilderTitle": "插入表格",
+    "tableRows": "行数",
+    "tableCols": "列数",
+    "insertTableBtn": "插入",
+    "cancelBtn": "取消"
   },
   "settings": {
     "title": "NoteCatcher 设置",

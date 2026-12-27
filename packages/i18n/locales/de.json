@@ -68,7 +68,14 @@
     "defaultTask": "Aufgabe",
     "defaultLinkText": "Linktext",
     "tableTemplate": "\n| Spalte 1 | Spalte 2 |\n| --- | --- |\n| Wert 1 | Wert 2 |\n",
-    "imageAltDefault": "Bild"
+    "imageAltDefault": "Bild",
+    "strikethrough": "Durchgestrichen",
+    "defaultStrikethrough": "durchgestrichen",
+    "tableBuilderTitle": "Tabelle einfügen",
+    "tableRows": "Zeilen",
+    "tableCols": "Spalten",
+    "insertTableBtn": "Einfügen",
+    "cancelBtn": "Abbrechen"
   },
   "settings": {
     "title": "NoteCatcher Einstellungen",
