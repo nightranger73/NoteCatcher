@@ -49,7 +49,7 @@ jobs:
             VERSION="${LATEST_TAG#v}"
             VERSION="${VERSION#V}"
             if [[ -z "$VERSION" ]]; then
-              VERSION="0.2.7"
+              VERSION="0.2.8"
             fi
             IS_PRE="false"
           fi
