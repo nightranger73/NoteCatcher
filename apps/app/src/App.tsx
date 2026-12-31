@@ -18,6 +18,7 @@ import {
   createNoteMeta,
   deleteNode,
   detectImageMimeType,
+  extractAssetRefs,
   moveNode,
   nowIso,
   renameNode,
@@ -73,6 +74,7 @@ export function App() {
   });
   const [toast, setToast] = useState<string | null>(null);
   const [tagInput, setTagInput] = useState('');
+  const [titleDraft, setTitleDraft] = useState('');
 
   // Encrypted Dropbox Sync state
   const [customAppKey, setCustomAppKey] = useState(() => syncRef.current.getCustomAppKey());
@@ -295,6 +297,10 @@ export function App() {
 
   const activeNote = selectedNoteId ? notesCache[selectedNoteId] ?? null : null;
 
+  useEffect(() => {
+    setTitleDraft(activeNote?.meta.title ?? '');
+  }, [activeNote?.meta.id, activeNote?.meta.title]);
+
   const persistNoteDebounced = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const handleBodyChange = useCallback(
@@ -360,7 +366,14 @@ export function App() {
   };
 
   const handleRenameNode = async (id: NodeId, newName: string) => {
-    const nextTree = renameNode(tree, id, newName);
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    const current = tree.nodes[id];
+    if (!current) return;
+    const currentName = current.type === 'folder' ? current.name : current.title;
+    if (currentName === trimmed) return;
+
+    const nextTree = renameNode(tree, id, trimmed);
     setTree(nextTree);
     const node = nextTree.nodes[id];
     if (node?.type === 'note') {
@@ -370,18 +383,73 @@ export function App() {
         setNotesCache((prev) => ({ ...prev, [id]: updatedDoc }));
         await storageRef.current.writeNote(nextTree, updatedDoc);
       }
+    } else if (node?.type === 'folder') {
+      const affectedNotes = collectSubtreeNotes(nextTree, id);
+      for (const noteMeta of affectedNotes) {
+        const doc = notesCache[noteMeta.id];
+        if (doc) {
+          await storageRef.current.writeNote(nextTree, { ...doc, meta: noteMeta });
+        }
+      }
     }
     await storageRef.current.saveTree(nextTree);
   };
 
-  const handleDeleteNode = async (id: NodeId) => {
-    const { tree: nextTree, affectedIds } = deleteNode(tree, id, { soft: true });
-    setTree(nextTree);
-    for (const targetId of affectedIds) {
-      await storageRef.current.deleteNoteFile(targetId);
+  const commitActiveTitleRename = () => {
+    if (!activeNote) return;
+    const trimmed = titleDraft.trim();
+    if (!trimmed) {
+      setTitleDraft(activeNote.meta.title);
+      return;
     }
+    setTitleDraft(trimmed);
+    if (trimmed !== activeNote.meta.title) {
+      void handleRenameNode(activeNote.meta.id, trimmed);
+    }
+  };
+
+  const handleDeleteNode = async (id: NodeId) => {
+    const prevTree = tree;
+    const { tree: deletedTree, affectedIds } = deleteNode(prevTree, id, { soft: true });
+    const affectedSet = new Set(affectedIds);
+
+    // Delete local .md files for every affected note (empty ancestor folders are pruned automatically)
+    for (const targetId of affectedIds) {
+      if (prevTree.nodes[targetId]?.type === 'note') {
+        await storageRef.current.deleteNoteFile(targetId, prevTree);
+      }
+    }
+
+    // Remove deleted notes from in-memory cache
+    const remainingDocs: NoteDocument[] = [];
+    const nextCache: Record<NodeId, NoteDocument> = {};
+    for (const [noteId, doc] of Object.entries(notesCache)) {
+      if (!affectedSet.has(noteId)) {
+        nextCache[noteId] = doc;
+        remainingDocs.push(doc);
+      }
+    }
+    setNotesCache(nextCache);
+
+    // Delete local image assets that are no longer referenced by any remaining active note
+    const referencedAssets = new Set<string>();
+    for (const doc of remainingDocs) {
+      for (const ref of extractAssetRefs(doc.body)) {
+        referencedAssets.add(ref);
+      }
+    }
+    const nextAssets = { ...deletedTree.assets };
+    for (const assetName of Object.keys(nextAssets)) {
+      if (!referencedAssets.has(assetName)) {
+        await storageRef.current.deleteAssetFile(assetName);
+        delete nextAssets[assetName];
+      }
+    }
+
+    const nextTree: VaultTreeState = { ...deletedTree, assets: nextAssets };
+    setTree(nextTree);
     await storageRef.current.saveTree(nextTree);
-    if (selectedNoteId && affectedIds.includes(selectedNoteId)) {
+    if (selectedNoteId && affectedSet.has(selectedNoteId)) {
       const remaining = collectSubtreeNotes(nextTree, null);
       setSelectedNoteId(remaining[0]?.id ?? null);
     }
@@ -797,8 +865,17 @@ export function App() {
               <div className="px-5 py-3 bg-slate-900/60 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
                 <input
                   type="text"
-                  value={activeNote.meta.title}
-                  onChange={(e) => void handleRenameNode(activeNote.meta.id, e.target.value)}
+                  value={titleDraft}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onBlur={commitActiveTitleRename}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.currentTarget.blur();
+                    } else if (e.key === 'Escape') {
+                      setTitleDraft(activeNote.meta.title);
+                      e.currentTarget.blur();
+                    }
+                  }}
                   className="bg-transparent text-xl font-bold text-white outline-none flex-1 min-w-[200px]"
                   placeholder={tApp.titlePlaceholder}
                 />
