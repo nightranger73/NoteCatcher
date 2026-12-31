@@ -467,6 +467,7 @@ export class CloudSyncController {
       saveTree: (tree) => storage.saveTree(tree),
       readNote: (tree, noteId) => storage.readNoteBody(tree, noteId),
       writeNote: (tree, doc) => storage.writeNote(tree, doc),
+      deleteNote: (tree, noteId) => storage.deleteNoteFile(noteId, tree),
       readAsset: (filename) => storage.readAssetBytes(filename),
       writeAsset: async (filename, bytes) => {
         const ext = filename.split('.').pop()?.toLowerCase() ?? 'png';
@@ -482,6 +483,7 @@ export class CloudSyncController {
                   : 'image/png';
         await storage.saveAssetBytes(bytes, mime);
       },
+      deleteAsset: (filename) => storage.deleteAssetFile(filename),
     };
 
     const currentState: SyncState = this.syncState ?? {
