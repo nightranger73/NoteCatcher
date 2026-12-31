@@ -157,6 +157,7 @@ export class EncryptedCloudSyncEngine {
 
     const notesToDownload: NoteMeta[] = [];
     const notesToUpload: NoteMeta[] = [];
+    const notesToRelocateLocally: NoteMeta[] = [];
     const conflicts: string[] = [];
 
     for (const id of allNodeIds) {
@@ -190,12 +191,21 @@ export class EncryptedCloudSyncEngine {
         const localChanged = !baseRecord || localNode.contentHash !== baseRecord.hash;
         const remoteChanged = !baseRecord || remoteNode.contentHash !== baseRecord.hash;
 
+        // If either side deleted the note more recently, preserve deletion (tombstone)
+        if (localNode.deletedAt || remoteNode.deletedAt) {
+          const winner = localNode.updatedAt >= remoteNode.updatedAt ? localNode : remoteNode;
+          mergedNodes[id] = winner;
+          if (!winner.deletedAt) {
+            if (winner === remoteNode) notesToDownload.push(remoteNode);
+            else notesToUpload.push(localNode);
+          }
+          continue;
+        }
+
         if (
           localChanged &&
           remoteChanged &&
-          localNode.contentHash !== remoteNode.contentHash &&
-          !localNode.deletedAt &&
-          !remoteNode.deletedAt
+          localNode.contentHash !== remoteNode.contentHash
         ) {
           mergedNodes[id] = remoteNode;
           notesToDownload.push(remoteNode);
@@ -220,13 +230,20 @@ export class EncryptedCloudSyncEngine {
           }
         } else if (remoteChanged && !localChanged) {
           mergedNodes[id] = remoteNode;
-          if (!remoteNode.deletedAt) notesToDownload.push(remoteNode);
+          notesToDownload.push(remoteNode);
         } else if (localChanged && !remoteChanged) {
           mergedNodes[id] = localNode;
-          if (!localNode.deletedAt) notesToUpload.push(localNode);
+          notesToUpload.push(localNode);
         } else {
-          mergedNodes[id] =
-            localNode.updatedAt >= remoteNode.updatedAt ? localNode : remoteNode;
+          const winner = localNode.updatedAt >= remoteNode.updatedAt ? localNode : remoteNode;
+          mergedNodes[id] = winner;
+          // If title or folder changed remotely without content change, relocate local .md file
+          if (
+            winner === remoteNode &&
+            (localNode.title !== remoteNode.title || localNode.parentId !== remoteNode.parentId)
+          ) {
+            notesToRelocateLocally.push(remoteNode);
+          }
         }
       }
     }
@@ -326,6 +343,65 @@ export class EncryptedCloudSyncEngine {
         updatedAt: noteMeta.updatedAt,
       };
       uploadedNotes++;
+    }
+
+    // Relocate local .md files whose title or parent folder changed remotely
+    for (const noteMeta of notesToRelocateLocally) {
+      const doc = await local.readNote(localTree, noteMeta.id);
+      if (doc) {
+        await local.writeNote(mergedTree, { meta: noteMeta, body: doc.body });
+      }
+    }
+
+    // Remove deleted notes from BOTH local disk and remote Dropbox storage (tombstone stays in tree.enc)
+    for (const node of Object.values(mergedTree.nodes)) {
+      if (node.type !== 'note' || !node.deletedAt) continue;
+      if (local.deleteNote) {
+        await local.deleteNote(localTree, node.id).catch(() => {});
+      }
+      const remoteEntry = remoteByName.get(noteRemoteFilename(node.id));
+      if (remoteEntry) {
+        await this.transport.deleteFile(remoteEntry.id).catch(() => {});
+        remoteByName.delete(noteRemoteFilename(node.id));
+      }
+      delete nextFileMap[node.id];
+    }
+
+    // Garbage-collect orphaned image assets (only when every active note was successfully read)
+    const activeNoteNodes = Object.values(mergedTree.nodes).filter(
+      (n): n is NoteMeta => n.type === 'note' && !n.deletedAt,
+    );
+    const referencedAssets = new Set<string>();
+    let allActiveNotesReadable = true;
+    for (const noteMeta of activeNoteNodes) {
+      const doc = await local.readNote(mergedTree, noteMeta.id);
+      if (!doc) {
+        allActiveNotesReadable = false;
+        break;
+      }
+      for (const ref of extractAssetRefs(doc.body)) {
+        referencedAssets.add(ref);
+      }
+    }
+    if (allActiveNotesReadable) {
+      const knownAssets = new Set<string>(Object.keys(mergedTree.assets));
+      for (const entry of remoteFiles) {
+        if (entry.name.startsWith('asset-') && entry.name.endsWith('.enc')) {
+          knownAssets.add(entry.name.slice('asset-'.length, -'.enc'.length));
+        }
+      }
+      for (const assetName of knownAssets) {
+        if (referencedAssets.has(assetName)) continue;
+        if (local.deleteAsset) {
+          await local.deleteAsset(assetName).catch(() => {});
+        }
+        const remoteAsset = remoteByName.get(assetRemoteFilename(assetName));
+        if (remoteAsset) {
+          await this.transport.deleteFile(remoteAsset.id).catch(() => {});
+          remoteByName.delete(assetRemoteFilename(assetName));
+        }
+        delete mergedTree.assets[assetName];
+      }
     }
 
     await local.saveTree(mergedTree);
