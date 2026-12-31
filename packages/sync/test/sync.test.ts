@@ -5,6 +5,7 @@ import {
   createEmptyTree,
   createFolder,
   createNoteMeta,
+  deleteNode,
   nowIso,
   type NoteDocument,
   type VaultTreeState,
@@ -39,12 +40,18 @@ class MemoryLocalAdapter implements SyncLocalAdapter {
   async writeNote(_tree: VaultTreeState, doc: NoteDocument): Promise<void> {
     this.notes.set(doc.meta.id, structuredClone(doc));
   }
+  async deleteNote(_tree: VaultTreeState, noteId: string): Promise<void> {
+    this.notes.delete(noteId);
+  }
   async readAsset(filename: string): Promise<Uint8Array | null> {
     const b = this.assets.get(filename);
     return b ? new Uint8Array(b) : null;
   }
   async writeAsset(filename: string, bytes: Uint8Array): Promise<void> {
     this.assets.set(filename, new Uint8Array(bytes));
+  }
+  async deleteAsset(filename: string): Promise<void> {
+    this.assets.delete(filename);
   }
 }
 
@@ -123,6 +130,13 @@ function createMockDropboxServer() {
       const arg = JSON.parse(req.headers?.['Dropbox-API-Arg'] ?? '{}') as { path: string };
       const found = files.get(arg.path);
       return found ? makeResp(200, found) : makeResp(409, JSON.stringify({ error_summary: 'path/not_found' }));
+    }
+
+    if (url.pathname === '/2/files/delete_v2') {
+      const { path } = JSON.parse(String(req.body)) as { path: string };
+      if (!files.has(path)) return makeResp(409, JSON.stringify({ error_summary: 'path_lookup/not_found' }));
+      files.delete(path);
+      return makeResp(200, JSON.stringify({ metadata: { path_lower: path } }));
     }
 
     return makeResp(404);
@@ -304,5 +318,73 @@ describe('@notecatcher/sync (Dropbox E2EE)', () => {
     expect(res.report.downloadedNotes).toBe(1);
     expect(res.report.downloadedAssets).toBe(1);
     expect(dev.notes.get(noteId)?.meta.sourceUrl).toBe('https://example.org/post');
+  });
+
+  it('removes deleted notes and orphaned assets from both Dropbox and other synced devices', async () => {
+    const server = createMockDropboxServer();
+    const transport = new DropboxVaultTransport({
+      getAccessToken: async () => 'sl.access-1',
+      fetcher: server.fetcher,
+    });
+    const engine = new EncryptedCloudSyncEngine(transport);
+    const { vaultRoot, session } = await engine.initOrUnlockRemoteVault('del-pass', {
+      iterations: TEST_ITER,
+    });
+
+    const devA = new MemoryLocalAdapter();
+    const devB = new MemoryLocalAdapter();
+
+    const imgBytes = new Uint8Array([1, 2, 3, 4]);
+    const imgHash = await computeSha256Hex(imgBytes);
+    const imgFile = buildAssetFilename(imgHash, 'image/png');
+    devA.assets.set(imgFile, imgBytes);
+    devA.tree.assets[imgFile] = {
+      id: imgFile,
+      hash: imgHash,
+      filename: imgFile,
+      mimeType: 'image/png',
+      size: imgBytes.byteLength,
+      createdAt: nowIso(),
+    };
+
+    const body = `Temp note ![pic](assets/${imgFile})`;
+    const bodyHash = await computeSha256Hex(body);
+    const noteRes = createNoteMeta(devA.tree, {
+      title: 'To Delete',
+      id: 'n-del',
+      contentHash: bodyHash,
+    });
+    devA.tree = noteRes.tree;
+    devA.notes.set('n-del', { meta: noteRes.note, body });
+
+    // 1. Sync A -> Dropbox -> B
+    const sA1 = await engine.syncVault({
+      session,
+      local: devA,
+      state: { vaultId: session.vaultId, vaultRoot, fileMap: {} },
+    });
+    const sB1 = await engine.syncVault({
+      session,
+      local: devB,
+      state: { vaultId: session.vaultId, vaultRoot, fileMap: {} },
+    });
+    expect(devB.notes.has('n-del')).toBe(true);
+    expect(devB.assets.has(imgFile)).toBe(true);
+    expect(server.files.has('/note-n-del.enc')).toBe(true);
+    expect(server.files.has(`/asset-${imgFile}.enc`)).toBe(true);
+
+    // 2. Delete note on Device A, then sync A and B
+    const del = deleteNode(devA.tree, 'n-del', { soft: true });
+    devA.tree = del.tree;
+    devA.notes.delete('n-del');
+    devA.assets.delete(imgFile);
+
+    await engine.syncVault({ session, local: devA, state: sA1.state });
+    expect(server.files.has('/note-n-del.enc')).toBe(false);
+    expect(server.files.has(`/asset-${imgFile}.enc`)).toBe(false);
+
+    await engine.syncVault({ session, local: devB, state: sB1.state });
+    expect(devB.notes.has('n-del')).toBe(false);
+    expect(devB.assets.has(imgFile)).toBe(false);
   });
 });
