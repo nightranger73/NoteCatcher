@@ -158,15 +158,39 @@ export class LocalVaultStorage {
     }
   }
 
-  async deleteNoteFile(noteId: string): Promise<void> {
+  async deleteNoteFile(noteId: string, fallbackTree?: VaultTreeState): Promise<void> {
     if (isTauriRuntime()) {
-      const prevPath = this.pathMap[noteId];
-      if (prevPath) {
-        await tauriInvoke<void>('vault_delete_path', { relativePath: prevPath }).catch(() => {});
+      let targetPath = this.pathMap[noteId];
+      if (!targetPath && fallbackTree?.nodes[noteId]?.type === 'note') {
+        try {
+          targetPath = getRelativeFsPath(fallbackTree, noteId);
+        } catch {
+          targetPath = undefined;
+        }
+      }
+      if (targetPath) {
+        await tauriInvoke<void>('vault_delete_path', { relativePath: targetPath }).catch(() => {});
+      }
+      if (noteId in this.pathMap) {
         delete this.pathMap[noteId];
+        await tauriInvoke<void>('vault_write_text', {
+          relativePath: PATH_MAP_FILE,
+          content: JSON.stringify(this.pathMap, null, 2),
+        }).catch(() => {});
       }
     } else {
       localStorage.removeItem(`${LS_NOTE_PREFIX}${noteId}`);
+    }
+  }
+
+  async deleteAssetFile(filename: string): Promise<void> {
+    this.assetUrlCache.delete(filename);
+    if (isTauriRuntime()) {
+      await tauriInvoke<void>('vault_delete_path', {
+        relativePath: `assets/${filename}`,
+      }).catch(() => {});
+    } else {
+      localStorage.removeItem(`${LS_ASSET_PREFIX}${filename}`);
     }
   }
 
