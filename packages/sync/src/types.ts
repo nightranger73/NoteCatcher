@@ -28,8 +28,10 @@ export interface SyncLocalAdapter {
   saveTree(tree: VaultTreeState): Promise<void>;
   readNote(tree: VaultTreeState, noteId: string): Promise<NoteDocument | null>;
   writeNote(tree: VaultTreeState, doc: NoteDocument): Promise<void>;
+  deleteNote?(tree: VaultTreeState, noteId: string): Promise<void>;
   readAsset(filename: string): Promise<Uint8Array | null>;
   writeAsset(filename: string, bytes: Uint8Array): Promise<void>;
+  deleteAsset?(filename: string): Promise<void>;
 }
 
 export interface SyncedItemRecord {
