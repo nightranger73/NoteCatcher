@@ -313,10 +313,28 @@ fn vault_delete_path(state: State<'_, AppState>, relative_path: String) -> Resul
         return Ok(());
     }
     if full.is_dir() {
-        fs::remove_dir_all(&full).map_err(|e| e.to_string())
+        fs::remove_dir_all(&full).map_err(|e| e.to_string())?;
     } else {
-        fs::remove_file(&full).map_err(|e| e.to_string())
+        fs::remove_file(&full).map_err(|e| e.to_string())?;
     }
+
+    // Prune any empty ancestor folders inside the vault (never touch vault root, .notecatcher, or assets)
+    let mut parent = full.parent();
+    while let Some(p) = parent {
+        if p == dir.as_path() || !p.starts_with(dir.as_path()) {
+            break;
+        }
+        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if name == ".notecatcher" || name == "assets" {
+            break;
+        }
+        if fs::remove_dir(p).is_err() {
+            // Directory is not empty (or cannot be removed) — stop walking up
+            break;
+        }
+        parent = p.parent();
+    }
+    Ok(())
 }
 
 #[tauri::command]
