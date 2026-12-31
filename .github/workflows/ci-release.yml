@@ -101,12 +101,14 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: notecatcher-extension-chrome
+          retention-days: 3
           path: |
             dist-extensions/*-chrome.crx
             dist-extensions/*-chrome.zip
       - uses: actions/upload-artifact@v6
         with:
           name: notecatcher-extension-firefox
+          retention-days: 3
           path: dist-extensions/*-firefox.xpi
 
   build-desktop:
@@ -182,6 +184,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: notecatcher-${{ matrix.platform }}
+          retention-days: 3
           path: dist-desktop/*
 
   build-android:
@@ -281,6 +284,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: notecatcher-android-apk
+          retention-days: 3
           path: dist-android/*.apk
 
   publish-release:
@@ -290,6 +294,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v6
@@ -337,3 +342,17 @@ jobs:
               --generate-notes \
               $PRERELEASE_FLAG
           fi
+
+      - name: Prune Actions caches older than 3 days
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          CUTOFF="$(date -u -d '3 days ago' '+%Y-%m-%dT%H:%M:%SZ')"
+          gh cache list --limit 100 --json id,lastAccessedAt \
+            --jq ".[] | select(.lastAccessedAt < \"${CUTOFF}\") | .id" | \
+          while read -r CACHE_ID; do
+            if [[ -n "$CACHE_ID" ]]; then
+              echo "Deleting stale Actions cache id=$CACHE_ID"
+              gh cache delete "$CACHE_ID" || true
+            fi
+          done
