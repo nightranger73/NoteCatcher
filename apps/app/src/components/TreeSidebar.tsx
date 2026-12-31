@@ -406,7 +406,9 @@ export const TreeSidebar: React.FC<TreeSidebarProps> = ({
                 value={editingValue}
                 onChange={(e) => setEditingValue(e.target.value)}
                 onBlur={commitRename}
+                onPointerDown={(e) => e.stopPropagation()}
                 onKeyDown={(e) => {
+                  e.stopPropagation();
                   if (e.key === 'Enter') commitRename();
                   if (e.key === 'Escape') setEditingId(null);
                 }}
